@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>GitOps Platform Helm Repository</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 0 auto; padding: 2rem; }
+    h1 { color: #333; }
+    pre { background: #f4f4f4; padding: 1rem; border-radius: 4px; overflow-x: auto; }
+    code { font-family: 'SFMono-Regular', Consolas, monospace; }
+    .chart-list { list-style: none; padding: 0; }
+    .chart-list li { padding: 0.5rem 0; border-bottom: 1px solid #eee; }
+    a { color: #0366d6; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <h1>GitOps Platform Helm Repository</h1>
+  <p>This is the Helm chart repository for GitOps Platform.</p>
+
+  <h2>Usage</h2>
+  <pre><code>helm repo add gitops-platform https://sharankumarreddyk.github.io/kubeai-ops
+helm repo update
+helm search repo gitops-platform
+helm install my-release gitops-platform/gitops-platform</code></pre>
+
+  <h2>Available Charts</h2>
+  <ul class="chart-list">
+    <li><a href="charts/">Browse charts</a></li>
+    <li><a href="index.yaml">View index.yaml</a></li>
+  </ul>
+
+  <h2>Documentation</h2>
+  <p>For more information, visit the <a href="https://github.com/sharankumarreddyk/kubeai-ops">GitHub repository</a>.</p>
+</body>
+</html>

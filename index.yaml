@@ -1,0 +1,33 @@
+apiVersion: v1
+entries:
+  gitops-platform:
+  - annotations:
+      artifacthub.io/changes: |
+        - Initial release
+      artifacthub.io/license: MIT
+      artifacthub.io/prerelease: "true"
+    apiVersion: v2
+    appVersion: 1.0.0
+    created: "2026-02-24T17:51:15.928854185Z"
+    description: A Helm chart for GitOps Platform - AI-powered incident management
+      and observability
+    digest: 648213e9887e80096502872adae5d22f1c85094a9d024517bd014544faca7dd9
+    home: https://github.com/example/gitops-platform
+    keywords:
+    - gitops
+    - kubernetes
+    - incident-management
+    - ai
+    - observability
+    - sre
+    maintainers:
+    - email: team@example.com
+      name: GitOps Platform Team
+    name: gitops-platform
+    sources:
+    - https://github.com/example/gitops-platform
+    type: application
+    urls:
+    - https://sharankumarreddyk.github.io/kubeai-ops/charts/gitops-platform-1.0.0.tgz
+    version: 1.0.0
+generated: "2026-02-24T17:51:15.927895035Z"
