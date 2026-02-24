@@ -1,0 +1,20 @@
+# =============================================================================
+# Grafana Dashboard Provisioning for KubeAI-Ops Demo
+# =============================================================================
+# Auto-loads dashboards from the dashboards directory.
+# =============================================================================
+
+apiVersion: 1
+
+providers:
+  - name: 'KubeAI-Ops Dashboards'
+    orgId: 1
+    folder: 'KubeAI-Ops'
+    folderUid: 'kubeai-ops'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards/json
+      foldersFromFilesStructure: false

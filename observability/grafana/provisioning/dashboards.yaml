@@ -1,0 +1,70 @@
+# Grafana Dashboard Provisioning Configuration
+# This file defines dashboard providers that automatically load dashboards from specified paths
+
+apiVersion: 1
+
+providers:
+  # Default dashboards - General purpose
+  - name: 'default'
+    orgId: 1
+    folder: ''
+    folderUid: ''
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/default
+      foldersFromFilesStructure: false
+
+  # Platform dashboards - Cluster and infrastructure
+  - name: 'platform'
+    orgId: 1
+    folder: 'Platform'
+    folderUid: 'platform'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/platform
+      foldersFromFilesStructure: false
+
+  # Service dashboards - Application-specific
+  - name: 'services'
+    orgId: 1
+    folder: 'Services'
+    folderUid: 'services'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/services
+      foldersFromFilesStructure: false
+
+  # SLO dashboards - Service Level Objectives
+  - name: 'slo'
+    orgId: 1
+    folder: 'SLO'
+    folderUid: 'slo'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/slo
+      foldersFromFilesStructure: false
+
+  # Kubernetes dashboards - k8s-specific
+  - name: 'kubernetes'
+    orgId: 1
+    folder: 'Kubernetes'
+    folderUid: 'kubernetes'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards/kubernetes
+      foldersFromFilesStructure: false

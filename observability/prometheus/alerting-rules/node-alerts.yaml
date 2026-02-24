@@ -1,0 +1,287 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: node-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: alert-rules
+    prometheus: main
+spec:
+  groups:
+    - name: node-alerts
+      rules:
+        # NodeNotReady: node not ready > 5m
+        - alert: NodeNotReady
+          expr: |
+            kube_node_status_condition{condition="Ready", status="true"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.node }} is not ready"
+            description: |
+              Node {{ $labels.node }} has been in NotReady state for more than 5 minutes.
+              This may affect workloads scheduled on this node. Investigate kubelet logs and node resources.
+            runbook_url: "https://runbooks.example.com/node-not-ready"
+
+        # NodeHighCPU: > 85% for 15m
+        - alert: NodeHighCPU
+          expr: |
+            (1 - avg by (instance, node) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > 85
+          for: 15m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Node {{ $labels.node }} has high CPU usage"
+            description: |
+              Node {{ $labels.node }} ({{ $labels.instance }}) CPU usage is {{ $value | printf "%.1f" }}% for more than 15 minutes.
+              Consider scaling out workloads or adding more nodes to the cluster.
+            runbook_url: "https://runbooks.example.com/node-high-cpu"
+
+        - alert: NodeHighCPUCritical
+          expr: |
+            (1 - avg by (instance, node) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > 95
+          for: 10m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Node {{ $labels.node }} has critically high CPU usage"
+            description: |
+              Node {{ $labels.node }} ({{ $labels.instance }}) CPU usage is {{ $value | printf "%.1f" }}% for more than 10 minutes.
+              Immediate action required - workloads may be severely impacted.
+            runbook_url: "https://runbooks.example.com/node-high-cpu-critical"
+
+        # NodeHighMemory: > 90% for 15m
+        - alert: NodeHighMemory
+          expr: |
+            (
+              1 - (
+                node_memory_MemAvailable_bytes
+                /
+                node_memory_MemTotal_bytes
+              )
+            ) * 100 > 90
+          for: 15m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Node {{ $labels.instance }} has high memory usage"
+            description: |
+              Node {{ $labels.instance }} memory usage is {{ $value | printf "%.1f" }}% for more than 15 minutes.
+              This may lead to OOM conditions. Consider evicting pods or adding more nodes.
+            runbook_url: "https://runbooks.example.com/node-high-memory"
+
+        - alert: NodeHighMemoryCritical
+          expr: |
+            (
+              1 - (
+                node_memory_MemAvailable_bytes
+                /
+                node_memory_MemTotal_bytes
+              )
+            ) * 100 > 95
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Node {{ $labels.instance }} has critically high memory usage"
+            description: |
+              Node {{ $labels.instance }} memory usage is {{ $value | printf "%.1f" }}% for more than 5 minutes.
+              OOM killer may start terminating processes. Immediate action required.
+            runbook_url: "https://runbooks.example.com/node-high-memory-critical"
+
+        # NodeDiskPressure: disk > 85%
+        - alert: NodeDiskPressure
+          expr: |
+            kube_node_status_condition{condition="DiskPressure", status="true"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.node }} has disk pressure"
+            description: |
+              Node {{ $labels.node }} is reporting DiskPressure condition.
+              This may cause pod evictions. Clean up disk space or expand storage.
+            runbook_url: "https://runbooks.example.com/node-disk-pressure"
+
+        # NodeNetworkUnavailable
+        - alert: NodeNetworkUnavailable
+          expr: |
+            kube_node_status_condition{condition="NetworkUnavailable", status="true"} == 1
+          for: 2m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.node }} network is unavailable"
+            description: |
+              Node {{ $labels.node }} is reporting NetworkUnavailable condition.
+              Pods on this node may not be able to communicate. Check CNI plugin status and node network configuration.
+            runbook_url: "https://runbooks.example.com/node-network-unavailable"
+
+        # NodeClockSkew: time drift > 0.5s
+        - alert: NodeClockSkew
+          expr: |
+            abs(node_timex_offset_seconds) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.instance }} has clock skew"
+            description: |
+              Node {{ $labels.instance }} clock is {{ $value | printf "%.3f" }} seconds off.
+              Clock skew can cause certificate validation issues, authentication failures, and log ordering problems.
+              Check NTP configuration and synchronization.
+            runbook_url: "https://runbooks.example.com/node-clock-skew"
+
+        - alert: NodeClockSkewCritical
+          expr: |
+            abs(node_timex_offset_seconds) > 2
+          for: 2m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.instance }} has critical clock skew"
+            description: |
+              Node {{ $labels.instance }} clock is {{ $value | printf "%.3f" }} seconds off.
+              This is a critical drift that may cause widespread issues with TLS, authentication, and distributed systems.
+            runbook_url: "https://runbooks.example.com/node-clock-skew-critical"
+
+        # NodeFilesystemAlmostFull: > 80%
+        - alert: NodeFilesystemAlmostFull
+          expr: |
+            (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|squashfs|overlay"}
+              /
+              node_filesystem_size_bytes{fstype!~"tmpfs|squashfs|overlay"}
+            ) * 100 < 20
+          for: 15m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Node {{ $labels.instance }} filesystem is almost full"
+            description: |
+              Filesystem {{ $labels.mountpoint }} on node {{ $labels.instance }} is {{ printf "%.1f" (100 - $value) }}% full.
+              Device: {{ $labels.device }}
+              Clean up unnecessary files or expand the filesystem.
+            runbook_url: "https://runbooks.example.com/node-filesystem-almost-full"
+
+        - alert: NodeFilesystemFull
+          expr: |
+            (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|squashfs|overlay"}
+              /
+              node_filesystem_size_bytes{fstype!~"tmpfs|squashfs|overlay"}
+            ) * 100 < 10
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Node {{ $labels.instance }} filesystem is critically full"
+            description: |
+              Filesystem {{ $labels.mountpoint }} on node {{ $labels.instance }} is {{ printf "%.1f" (100 - $value) }}% full.
+              Device: {{ $labels.device }}
+              Immediate action required to prevent service disruption.
+            runbook_url: "https://runbooks.example.com/node-filesystem-full"
+
+        # Additional node alerts
+        - alert: NodeMemoryPressure
+          expr: |
+            kube_node_status_condition{condition="MemoryPressure", status="true"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.node }} has memory pressure"
+            description: |
+              Node {{ $labels.node }} is reporting MemoryPressure condition.
+              This may cause pod evictions. Consider reducing workload or adding memory.
+            runbook_url: "https://runbooks.example.com/node-memory-pressure"
+
+        - alert: NodePIDPressure
+          expr: |
+            kube_node_status_condition{condition="PIDPressure", status="true"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.node }} has PID pressure"
+            description: |
+              Node {{ $labels.node }} is reporting PIDPressure condition.
+              This indicates too many processes are running. Check for process leaks or increase PID limits.
+            runbook_url: "https://runbooks.example.com/node-pid-pressure"
+
+        - alert: NodeUnschedulable
+          expr: |
+            kube_node_spec_unschedulable == 1
+          for: 1h
+          labels:
+            severity: info
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.node }} is unschedulable"
+            description: |
+              Node {{ $labels.node }} has been marked unschedulable for more than 1 hour.
+              Verify if this is intentional (maintenance) or needs to be resolved.
+            runbook_url: "https://runbooks.example.com/node-unschedulable"
+
+        - alert: NodeHighNetworkErrors
+          expr: |
+            (
+              rate(node_network_receive_errs_total[5m])
+              +
+              rate(node_network_transmit_errs_total[5m])
+            ) > 10
+          for: 15m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kubernetes
+            category: node-health
+          annotations:
+            summary: "Node {{ $labels.instance }} has high network errors"
+            description: |
+              Node {{ $labels.instance }} interface {{ $labels.device }} is experiencing {{ $value | printf "%.1f" }} errors per second.
+              Check network hardware, cables, and driver configuration.
+            runbook_url: "https://runbooks.example.com/node-high-network-errors"

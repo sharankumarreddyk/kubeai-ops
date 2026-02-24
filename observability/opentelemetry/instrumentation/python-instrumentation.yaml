@@ -1,0 +1,237 @@
+---
+# OpenTelemetry Python Instrumentation
+# CRD for OpenTelemetry Operator to auto-instrument Python applications
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: python-instrumentation
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: python-instrumentation
+    app.kubernetes.io/component: instrumentation
+    app.kubernetes.io/part-of: opentelemetry
+spec:
+  # Exporter configuration
+  exporter:
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+  # Propagator configuration for distributed tracing
+  propagators:
+    - tracecontext  # W3C Trace Context
+    - baggage       # W3C Baggage
+    - b3            # B3 propagation for Zipkin compatibility
+    - b3multi       # B3 multi-header format
+
+  # Sampler configuration
+  sampler:
+    type: parentbased_traceidratio
+    argument: "1.0"  # 100% sampling, adjust for production
+
+  # Python-specific configuration
+  python:
+    # Container image with Python auto-instrumentation
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.43b0
+
+    # Environment variables for Python instrumentation
+    env:
+      # OTLP exporter configuration
+      - name: OTEL_EXPORTER_OTLP_ENDPOINT
+        value: http://otel-collector.observability.svc.cluster.local:4318
+      - name: OTEL_EXPORTER_OTLP_PROTOCOL
+        value: http/protobuf
+
+      # Traces exporter
+      - name: OTEL_TRACES_EXPORTER
+        value: otlp
+
+      # Metrics exporter
+      - name: OTEL_METRICS_EXPORTER
+        value: otlp
+
+      # Logs exporter (enable log correlation)
+      - name: OTEL_LOGS_EXPORTER
+        value: otlp
+
+      # Python logging auto-instrumentation
+      - name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED
+        value: "true"
+
+      # Log-trace correlation
+      - name: OTEL_PYTHON_LOG_CORRELATION
+        value: "true"
+      - name: OTEL_PYTHON_LOG_FORMAT
+        value: "%(msg)s [trace_id=%(otelTraceID)s span_id=%(otelSpanID)s]"
+
+      # FastAPI instrumentation
+      - name: OTEL_PYTHON_FASTAPI_EXCLUDED_URLS
+        value: "/health,/healthz,/readyz,/livez,/metrics"
+
+      # Disable specific instrumentations if needed
+      # - name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS
+      #   value: "requests,urllib3"
+
+      # Resource attributes
+      - name: OTEL_RESOURCE_ATTRIBUTES
+        value: "service.version=$(APP_VERSION),deployment.environment=$(ENVIRONMENT)"
+
+      # Batch span processor configuration
+      - name: OTEL_BSP_MAX_QUEUE_SIZE
+        value: "2048"
+      - name: OTEL_BSP_MAX_EXPORT_BATCH_SIZE
+        value: "512"
+      - name: OTEL_BSP_EXPORT_TIMEOUT
+        value: "30000"
+      - name: OTEL_BSP_SCHEDULE_DELAY
+        value: "5000"
+
+      # Attribute limits
+      - name: OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT
+        value: "4096"
+      - name: OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT
+        value: "128"
+      - name: OTEL_SPAN_EVENT_COUNT_LIMIT
+        value: "128"
+      - name: OTEL_SPAN_LINK_COUNT_LIMIT
+        value: "128"
+
+    # Resource requirements for init container
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 64Mi
+      requests:
+        cpu: 50m
+        memory: 32Mi
+
+    # Volume size limit for instrumentation files
+    volumeLimitSize: 200Mi
+
+  # Resource attributes to add to all telemetry
+  resource:
+    addK8sUIDAttributes: true
+    resourceAttributes:
+      # These will be populated by the operator
+      k8s.container.name:
+      k8s.deployment.name:
+      k8s.namespace.name:
+      k8s.node.name:
+      k8s.pod.name:
+      k8s.pod.uid:
+      k8s.replicaset.name:
+      # Custom attributes
+      telemetry.sdk.language:
+        value: python
+
+  # Environment variables to inject into instrumented pods
+  env:
+    # Service name (will be overridden by pod annotation if set)
+    - name: OTEL_SERVICE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.labels['app.kubernetes.io/name']
+    # Kubernetes metadata
+    - name: OTEL_K8S_POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+    - name: OTEL_K8S_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.namespace
+    - name: OTEL_K8S_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: OTEL_K8S_POD_IP
+      valueFrom:
+        fieldRef:
+          fieldPath: status.podIP
+
+---
+# Instrumentation specifically optimized for FastAPI applications
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: python-fastapi-instrumentation
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: python-fastapi-instrumentation
+    app.kubernetes.io/component: instrumentation
+    app.kubernetes.io/part-of: opentelemetry
+spec:
+  exporter:
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+  propagators:
+    - tracecontext
+    - baggage
+
+  sampler:
+    type: parentbased_traceidratio
+    argument: "1.0"
+
+  python:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.43b0
+    env:
+      # OTLP configuration
+      - name: OTEL_EXPORTER_OTLP_ENDPOINT
+        value: http://otel-collector.observability.svc.cluster.local:4318
+      - name: OTEL_EXPORTER_OTLP_PROTOCOL
+        value: http/protobuf
+
+      # Enable all exporters
+      - name: OTEL_TRACES_EXPORTER
+        value: otlp
+      - name: OTEL_METRICS_EXPORTER
+        value: otlp
+      - name: OTEL_LOGS_EXPORTER
+        value: otlp
+
+      # Python logging integration for trace correlation
+      - name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED
+        value: "true"
+      - name: OTEL_PYTHON_LOG_CORRELATION
+        value: "true"
+
+      # FastAPI specific settings
+      - name: OTEL_PYTHON_FASTAPI_EXCLUDED_URLS
+        value: "/health,/healthz,/readyz,/livez,/metrics,/docs,/redoc,/openapi.json"
+
+      # Capture HTTP request/response headers
+      - name: OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST
+        value: "content-type,x-request-id,x-correlation-id,x-trace-id"
+      - name: OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_RESPONSE
+        value: "content-type,x-request-id"
+
+      # SQLAlchemy instrumentation (if using databases)
+      - name: OTEL_PYTHON_SQLALCHEMY_ENABLE_COMMENTER
+        value: "true"
+
+      # Redis instrumentation
+      - name: OTEL_PYTHON_REDIS_CAPTURE_COMMANDS
+        value: "true"
+
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 64Mi
+      requests:
+        cpu: 50m
+        memory: 32Mi
+
+  resource:
+    addK8sUIDAttributes: true
+
+  env:
+    - name: OTEL_SERVICE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.labels['app.kubernetes.io/name']
+    - name: OTEL_K8S_POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+    - name: OTEL_K8S_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.namespace

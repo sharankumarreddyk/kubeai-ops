@@ -1,0 +1,529 @@
+# Prometheus Stack Helm Values
+# Chart: kube-prometheus-stack
+# https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack
+
+# Global settings
+fullnameOverride: prometheus
+
+# Common labels applied to all resources
+commonLabels:
+  team: platform
+  environment: "{{ .Values.environment }}"
+
+# Default rules configuration
+defaultRules:
+  create: true
+  rules:
+    alertmanager: true
+    etcd: true
+    configReloaders: true
+    general: true
+    k8s: true
+    kubeApiserverAvailability: true
+    kubeApiserverBurnrate: true
+    kubeApiserverHistogram: true
+    kubeApiserverSlos: true
+    kubeControllerManager: true
+    kubelet: true
+    kubeProxy: true
+    kubePrometheusGeneral: true
+    kubePrometheusNodeRecording: true
+    kubernetesApps: true
+    kubernetesResources: true
+    kubernetesStorage: true
+    kubernetesSystem: true
+    kubeSchedulerAlerting: true
+    kubeSchedulerRecording: true
+    kubeStateMetrics: true
+    network: true
+    node: true
+    nodeExporterAlerting: true
+    nodeExporterRecording: true
+    prometheus: true
+    prometheusOperator: true
+
+# Prometheus configuration
+prometheus:
+  enabled: true
+
+  # Service configuration
+  service:
+    type: ClusterIP
+    port: 9090
+    targetPort: 9090
+    annotations: {}
+    labels: {}
+
+  # Ingress configuration
+  ingress:
+    enabled: false
+    # Enable when needed
+    # ingressClassName: nginx
+    # hosts:
+    #   - prometheus.example.com
+    # paths:
+    #   - /
+    # tls:
+    #   - secretName: prometheus-tls
+    #     hosts:
+    #       - prometheus.example.com
+
+  # ServiceMonitor configuration for Prometheus itself
+  serviceMonitor:
+    selfMonitor: true
+    interval: 30s
+
+  # Prometheus specification
+  prometheusSpec:
+    # Retention period for metrics
+    retention: 15d
+    retentionSize: "45GB"
+
+    # External labels for all metrics
+    externalLabels:
+      cluster: "{{ .Values.clusterName | default \"primary\" }}"
+      environment: "{{ .Values.environment | default \"development\" }}"
+      region: "{{ .Values.region | default \"us-east-1\" }}"
+
+    # Replica count for high availability
+    replicas: 2
+
+    # Enable Prometheus Operator to select ServiceMonitors across all namespaces
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelector: {}
+    serviceMonitorNamespaceSelector: {}
+
+    # Enable Prometheus Operator to select PodMonitors across all namespaces
+    podMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelector: {}
+    podMonitorNamespaceSelector: {}
+
+    # Enable Prometheus Operator to select PrometheusRules across all namespaces
+    ruleSelectorNilUsesHelmValues: false
+    ruleSelector:
+      matchLabels:
+        prometheus: kube-prometheus
+        role: recording-rules
+    ruleNamespaceSelector: {}
+
+    # Probe selector
+    probeSelectorNilUsesHelmValues: false
+    probeSelector: {}
+    probeNamespaceSelector: {}
+
+    # Storage configuration
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: standard
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 50Gi
+
+    # Resource limits and requests
+    resources:
+      requests:
+        memory: 2Gi
+        cpu: 500m
+      limits:
+        memory: 4Gi
+        cpu: 2000m
+
+    # Pod security context
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      fsGroup: 65534
+      seccompProfile:
+        type: RuntimeDefault
+
+    # Container security context
+    containers:
+      - name: prometheus
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+              - ALL
+
+    # Affinity rules for pod scheduling
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+              topologyKey: kubernetes.io/hostname
+
+    # Topology spread constraints
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: prometheus
+
+    # Remote write configuration for long-term storage
+    # Placeholder for Thanos or Cortex
+    remoteWrite:
+      # Thanos remote write endpoint
+      - url: "http://thanos-receive.monitoring.svc.cluster.local:19291/api/v1/receive"
+        name: thanos-receive
+        remoteTimeout: 30s
+        queueConfig:
+          capacity: 10000
+          maxShards: 50
+          minShards: 1
+          maxSamplesPerSend: 5000
+          batchSendDeadline: 30s
+          minBackoff: 1s
+          maxBackoff: 5m
+        writeRelabelConfigs:
+          # Drop high-cardinality metrics
+          - sourceLabels: [__name__]
+            regex: 'go_.*'
+            action: drop
+          # Keep only important metrics for long-term storage
+          - sourceLabels: [__name__]
+            regex: '(up|node_.*|container_.*|kube_.*|http_.*|grpc_.*)'
+            action: keep
+
+      # Cortex remote write endpoint (alternative)
+      # - url: "http://cortex-distributor.monitoring.svc.cluster.local/api/v1/push"
+      #   name: cortex
+      #   remoteTimeout: 30s
+      #   headers:
+      #     X-Scope-OrgID: "tenant-1"
+
+    # Additional scrape configs for custom targets
+    additionalScrapeConfigs:
+      # Scrape config for Kubernetes API servers
+      - job_name: 'kubernetes-apiservers'
+        kubernetes_sd_configs:
+          - role: endpoints
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: false
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            action: keep
+            regex: default;kubernetes;https
+
+      # Scrape config for kubelet metrics
+      - job_name: 'kubernetes-nodes-cadvisor'
+        kubernetes_sd_configs:
+          - role: node
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+
+      # Scrape config for service endpoints with prometheus.io annotations
+      - job_name: 'kubernetes-service-endpoints'
+        kubernetes_sd_configs:
+          - role: endpoints
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scheme]
+            action: replace
+            target_label: __scheme__
+            regex: (https?)
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
+            action: replace
+            target_label: __address__
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+          - action: labelmap
+            regex: __meta_kubernetes_service_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: kubernetes_namespace
+          - source_labels: [__meta_kubernetes_service_name]
+            action: replace
+            target_label: kubernetes_service
+
+      # Scrape config for pods with prometheus.io annotations
+      - job_name: 'kubernetes-pods'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: kubernetes_namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: kubernetes_pod_name
+
+    # Enable admin API for snapshots, etc.
+    enableAdminAPI: false
+
+    # Enable features
+    enableFeatures:
+      - exemplar-storage
+      - memory-snapshot-on-shutdown
+
+    # Log level and format
+    logLevel: info
+    logFormat: logfmt
+
+    # Scrape interval and evaluation interval
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+
+    # Query settings
+    query:
+      maxConcurrency: 20
+      maxSamples: 50000000
+      timeout: 2m
+
+    # WAL compression
+    walCompression: true
+
+# AlertManager configuration (separate values file)
+alertmanager:
+  enabled: true
+  # Configuration managed in alertmanager-values.yaml
+
+# Grafana configuration
+grafana:
+  enabled: true
+  defaultDashboardsEnabled: true
+  defaultDashboardsTimezone: utc
+
+  adminPassword: changeme
+
+  persistence:
+    enabled: true
+    size: 10Gi
+    storageClassName: standard
+
+  resources:
+    requests:
+      memory: 256Mi
+      cpu: 100m
+    limits:
+      memory: 512Mi
+      cpu: 500m
+
+  sidecar:
+    dashboards:
+      enabled: true
+      searchNamespace: ALL
+      label: grafana_dashboard
+      labelValue: "1"
+    datasources:
+      enabled: true
+      defaultDatasourceEnabled: true
+      isDefaultDatasource: true
+
+  # Grafana.ini configuration
+  grafana.ini:
+    server:
+      root_url: "%(protocol)s://%(domain)s:%(http_port)s/grafana"
+    security:
+      admin_user: admin
+      allow_embedding: true
+    users:
+      allow_sign_up: false
+    auth.anonymous:
+      enabled: false
+
+# Node Exporter configuration
+nodeExporter:
+  enabled: true
+
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    scrapeTimeout: 10s
+
+  resources:
+    requests:
+      memory: 64Mi
+      cpu: 50m
+    limits:
+      memory: 128Mi
+      cpu: 200m
+
+# kube-state-metrics configuration
+kubeStateMetrics:
+  enabled: true
+
+kube-state-metrics:
+  prometheus:
+    monitor:
+      enabled: true
+      interval: 30s
+
+  resources:
+    requests:
+      memory: 128Mi
+      cpu: 50m
+    limits:
+      memory: 256Mi
+      cpu: 200m
+
+  # Collectors to enable
+  collectors:
+    - certificatesigningrequests
+    - configmaps
+    - cronjobs
+    - daemonsets
+    - deployments
+    - endpoints
+    - horizontalpodautoscalers
+    - ingresses
+    - jobs
+    - leases
+    - limitranges
+    - mutatingwebhookconfigurations
+    - namespaces
+    - networkpolicies
+    - nodes
+    - persistentvolumeclaims
+    - persistentvolumes
+    - poddisruptionbudgets
+    - pods
+    - replicasets
+    - replicationcontrollers
+    - resourcequotas
+    - secrets
+    - services
+    - statefulsets
+    - storageclasses
+    - validatingwebhookconfigurations
+    - volumeattachments
+
+# Prometheus Operator configuration
+prometheusOperator:
+  enabled: true
+
+  # Log level
+  logLevel: info
+  logFormat: logfmt
+
+  # Create CRDs
+  createCustomResource: true
+
+  # Resource limits
+  resources:
+    requests:
+      memory: 128Mi
+      cpu: 100m
+    limits:
+      memory: 256Mi
+      cpu: 200m
+
+  # Security context
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+
+  # ServiceMonitor for the operator itself
+  serviceMonitor:
+    selfMonitor: true
+    interval: 30s
+
+  # Admission webhooks
+  admissionWebhooks:
+    enabled: true
+    patch:
+      enabled: true
+
+# RBAC configuration
+rbac:
+  create: true
+  pspEnabled: false
+
+# Service account
+serviceAccount:
+  create: true
+  name: prometheus
+  annotations: {}
+
+# CoreDNS monitoring
+coreDns:
+  enabled: true
+  service:
+    port: 9153
+    targetPort: 9153
+  serviceMonitor:
+    interval: 30s
+
+# kube-controller-manager monitoring
+kubeControllerManager:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+
+# kube-scheduler monitoring
+kubeScheduler:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+
+# kube-proxy monitoring
+kubeProxy:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+
+# etcd monitoring
+kubeEtcd:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 30s

@@ -1,0 +1,225 @@
+---
+# LitmusChaos Pod Kill Experiment
+# Target: order-service pods
+# Purpose: Validate service recovery and data consistency
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: order-service-pod-kill
+  namespace: order-service
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: pod-kill
+    chaos.litmus.io/experiment: pod-kill
+spec:
+  # Application specification
+  appinfo:
+    appns: order-service
+    applabel: "app=order-service"
+    appkind: deployment
+
+  # Chaos service account
+  chaosServiceAccount: litmus-admin
+
+  # Monitoring enabled
+  monitoring: true
+
+  # Job cleanup policy
+  jobCleanUpPolicy: retain
+
+  # Annotation check (requires chaos annotation on target)
+  annotationCheck: "false"
+
+  # Engine state
+  engineState: active
+
+  # Auxiliary application info (for dependent services)
+  auxiliaryAppInfo: ""
+
+  # Experiment list
+  experiments:
+    - name: pod-kill
+      spec:
+        # Probe configuration for validation
+        probe:
+          # Health check probe - runs throughout experiment
+          - name: "order-service-health-check"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://order-service.order-service.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 5s
+              interval: 5s
+              retry: 3
+              probePollingInterval: 2s
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+          # Data integrity probe - validates no data loss
+          - name: "data-integrity-check"
+            type: "cmdProbe"
+            mode: "Edge"
+            cmdProbe/inputs:
+              command: "./scripts/verify-data-integrity.sh"
+              source:
+                image: "bitnami/kubectl:latest"
+                hostNetwork: false
+              comparator:
+                type: "string"
+                criteria: "contains"
+                value: "INTEGRITY_OK"
+            runProperties:
+              probeTimeout: 30s
+              interval: 10s
+              retry: 3
+              initialDelaySeconds: 5
+              stopOnFailure: true
+
+          # Recovery time probe
+          - name: "recovery-time-check"
+            type: "promProbe"
+            mode: "Edge"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "up{job='order-service'}"
+              comparator:
+                type: "float"
+                criteria: ">="
+                value: "1"
+            runProperties:
+              probeTimeout: 60s
+              interval: 5s
+              retry: 12
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+        # Component specification
+        components:
+          env:
+            # Target container (optional, kills all if not specified)
+            - name: TARGET_CONTAINER
+              value: "order-service"
+
+            # Number of pods to kill (absolute or percentage)
+            - name: PODS_AFFECTED_PERC
+              value: "50"
+
+            # Chaos duration in seconds
+            - name: TOTAL_CHAOS_DURATION
+              value: "60"
+
+            # Interval between pod kills (if multiple)
+            - name: CHAOS_INTERVAL
+              value: "10"
+
+            # Force terminate (SIGKILL vs SIGTERM)
+            - name: FORCE
+              value: "false"
+
+            # Sequence: parallel or serial
+            - name: SEQUENCE
+              value: "serial"
+
+            # Ramp time before chaos starts
+            - name: RAMP_TIME
+              value: "5"
+
+          # Resource requirements for chaos runner
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "100Mi"
+            limits:
+              cpu: "200m"
+              memory: "200Mi"
+
+          # Security context
+          securityContext:
+            runAsUser: 1000
+            runAsNonRoot: true
+
+          # Status check timeout
+          statusCheckTimeouts:
+            delay: 2
+            timeout: 180
+
+          # Node selector for chaos runner
+          nodeSelector: {}
+
+          # Tolerations
+          tolerations: []
+
+---
+# Chaos Result template (created automatically by Litmus)
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosResult
+metadata:
+  name: order-service-pod-kill-pod-kill
+  namespace: order-service
+spec:
+  engine: order-service-pod-kill
+  experiment: pod-kill
+
+---
+# RBAC for the experiment
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pod-kill-sa
+  namespace: order-service
+  labels:
+    name: pod-kill-sa
+    app.kubernetes.io/part-of: litmus
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-kill-role
+  namespace: order-service
+  labels:
+    name: pod-kill-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "deletecollection"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-kill-role-binding
+  namespace: order-service
+  labels:
+    name: pod-kill-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-kill-role
+subjects:
+  - kind: ServiceAccount
+    name: pod-kill-sa
+    namespace: order-service

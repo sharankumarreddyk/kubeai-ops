@@ -1,0 +1,2 @@
+# No external dependencies - uses only Python standard library
+# This file exists for consistency but is not used by the Dockerfile

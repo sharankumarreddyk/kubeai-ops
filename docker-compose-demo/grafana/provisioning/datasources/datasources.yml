@@ -1,0 +1,85 @@
+# =============================================================================
+# Grafana Datasources Provisioning for KubeAI-Ops Demo
+# =============================================================================
+# Auto-configures Prometheus and Loki datasources on Grafana startup.
+# =============================================================================
+
+apiVersion: 1
+
+# =============================================================================
+# Datasources
+# =============================================================================
+datasources:
+  # ---------------------------------------------------------------------------
+  # Prometheus - Metrics
+  # ---------------------------------------------------------------------------
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      manageAlerts: true
+      prometheusType: Prometheus
+      prometheusVersion: "2.48.0"
+      cacheLevel: 'High'
+      incrementalQuerying: true
+      incrementalQueryOverlapWindow: 10m
+      # Timeout for queries
+      timeout: 60
+      # Query parameters
+      queryTimeout: "60s"
+      # Exemplars - disabled (Tempo not configured in this demo)
+      # exemplarTraceIdDestinations:
+      #   - name: traceID
+      #     datasourceUid: tempo
+    version: 1
+
+  # ---------------------------------------------------------------------------
+  # Loki - Logs
+  # ---------------------------------------------------------------------------
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    isDefault: false
+    editable: false
+    jsonData:
+      httpHeaderName1: "X-Scope-OrgID"
+      maxLines: 1000
+      timeout: 60
+      # Derived fields - disabled (Tempo not configured in this demo)
+      # derivedFields:
+      #   # Extract trace IDs from logs for linking to traces
+      #   - name: TraceID
+      #     matcherRegex: '"trace_id":"(\w+)"'
+      #     url: '$${__value.raw}'
+      #     datasourceUid: tempo
+      #     urlDisplayLabel: "View Trace"
+    secureJsonData:
+      httpHeaderValue1: "demo"
+    version: 1
+
+  # ---------------------------------------------------------------------------
+  # AlertManager - Alert Status
+  # ---------------------------------------------------------------------------
+  - name: AlertManager
+    type: alertmanager
+    uid: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    isDefault: false
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false
+    version: 1
+
+# =============================================================================
+# Delete Datasources (remove these if they exist)
+# =============================================================================
+deleteDatasources: []

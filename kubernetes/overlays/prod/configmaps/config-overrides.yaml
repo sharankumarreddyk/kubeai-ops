@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prod-config-overrides
+  labels:
+    environment: prod
+data:
+  # Application Configuration
+  APP_ENV: "prod"
+  LOG_LEVEL: "WARN"
+  LOG_FORMAT: "json"
+  DEBUG_MODE: "false"
+
+  # AWS Configuration
+  AWS_REGION: "us-east-1"
+  AWS_SECONDARY_REGION: "us-west-2"
+
+  # Database Configuration (Multi-AZ RDS)
+  DB_HOST: "gitops-prod-postgres.cluster-xxxxx.us-east-1.rds.amazonaws.com"
+  DB_READ_HOST: "gitops-prod-postgres.cluster-ro-xxxxx.us-east-1.rds.amazonaws.com"
+  DB_PORT: "5432"
+  DB_SSL_MODE: "verify-full"
+  DB_MAX_CONNECTIONS: "100"
+  DB_IDLE_TIMEOUT: "180"
+  DB_CONNECTION_TIMEOUT: "5"
+  DB_MAX_LIFETIME: "1800"
+
+  # Redis Configuration (ElastiCache Cluster)
+  REDIS_HOST: "gitops-prod-redis.xxxxx.ng.0001.use1.cache.amazonaws.com"
+  REDIS_PORT: "6379"
+  REDIS_SSL: "true"
+  REDIS_MAX_CONNECTIONS: "50"
+  REDIS_CLUSTER_MODE: "true"
+
+  # Service URLs
+  API_GATEWAY_URL: "http://api-gateway.gitops-prod.svc.cluster.local:8000"
+  ORDER_SERVICE_URL: "http://order-service.gitops-prod.svc.cluster.local:8001"
+  USER_SERVICE_URL: "http://user-service.gitops-prod.svc.cluster.local:8002"
+  NOTIFICATION_SERVICE_URL: "http://notification-service.gitops-prod.svc.cluster.local:8003"
+  INVENTORY_SERVICE_URL: "http://inventory-service.gitops-prod.svc.cluster.local:8004"
+
+  # External URLs
+  PUBLIC_API_URL: "https://api.gitops-platform.example.com"
+  PUBLIC_WEB_URL: "https://www.gitops-platform.example.com"
+
+  # Message Queue Configuration (SQS)
+  SQS_QUEUE_PREFIX: "gitops-prod-"
+  ORDER_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/ACCOUNT_ID/gitops-prod-orders"
+  NOTIFICATION_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/ACCOUNT_ID/gitops-prod-notifications"
+  SQS_VISIBILITY_TIMEOUT: "120"
+  SQS_MAX_RECEIVE_COUNT: "5"
+  SQS_DLQ_ENABLED: "true"
+
+  # S3 Configuration
+  S3_BUCKET_PREFIX: "gitops-prod-"
+  ASSETS_BUCKET: "gitops-prod-assets"
+  BACKUP_BUCKET: "gitops-prod-backups"
+
+  # Observability
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4317"
+  OTEL_SERVICE_NAME: "gitops-platform-prod"
+  METRICS_ENABLED: "true"
+  TRACING_ENABLED: "true"
+  TRACING_SAMPLE_RATE: "0.1"
+  PROMETHEUS_ENABLED: "true"
+  PROFILING_ENABLED: "false"
+
+  # Feature Flags
+  FEATURE_NEW_CHECKOUT: "false"
+  FEATURE_BETA_UI: "false"
+  FEATURE_EXPERIMENTAL: "false"
+
+  # Rate Limiting
+  RATE_LIMIT_REQUESTS_PER_SECOND: "1000"
+  RATE_LIMIT_BURST: "2000"
+  RATE_LIMIT_BY_IP: "true"
+
+  # CORS Configuration
+  CORS_ALLOWED_ORIGINS: "https://www.gitops-platform.example.com,https://app.gitops-platform.example.com"
+
+  # Security
+  SECURITY_HEADERS_ENABLED: "true"
+  CSRF_ENABLED: "true"
+  HSTS_ENABLED: "true"
+  HSTS_MAX_AGE: "31536000"
+  CONTENT_SECURITY_POLICY: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+
+  # Cache Configuration
+  CACHE_TTL_SECONDS: "600"
+  CACHE_MAX_SIZE: "10000"
+  CACHE_COMPRESSION_ENABLED: "true"
+
+  # Circuit Breaker
+  CIRCUIT_BREAKER_ENABLED: "true"
+  CIRCUIT_BREAKER_THRESHOLD: "5"
+  CIRCUIT_BREAKER_TIMEOUT: "30"
+
+  # Retry Configuration
+  RETRY_MAX_ATTEMPTS: "3"
+  RETRY_BACKOFF_MULTIPLIER: "2"
+  RETRY_MAX_BACKOFF_SECONDS: "30"

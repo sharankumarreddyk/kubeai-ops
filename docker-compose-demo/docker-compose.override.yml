@@ -1,0 +1,114 @@
+# =============================================================================
+# KubeAI-Ops Docker Compose Override
+# =============================================================================
+# Optional services and development configurations.
+# Enable by running: docker-compose -f docker-compose.yml -f docker-compose.override.yml up -d
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # Ollama - Local LLM for AI Analysis (Optional)
+  # ===========================================================================
+  # Uncomment to use local LLMs instead of cloud APIs
+  # Set AI_ENGINE_BACKEND=ollama in your .env file
+  #
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: kubeai-ollama
+  #   volumes:
+  #     - ollama_data:/root/.ollama
+  #   ports:
+  #     - "11434:11434"
+  #   # GPU support (uncomment for NVIDIA GPUs)
+  #   # deploy:
+  #   #   resources:
+  #   #     reservations:
+  #   #       devices:
+  #   #         - driver: nvidia
+  #   #           count: 1
+  #   #           capabilities: [gpu]
+  #   healthcheck:
+  #     test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 5
+  #   networks:
+  #     - kubeai-network
+  #   # Pull models on startup (optional)
+  #   # entrypoint: ["/bin/sh", "-c"]
+  #   # command: ["ollama serve & sleep 5 && ollama pull llama2 && wait"]
+
+  # ===========================================================================
+  # Redis - Caching & Session Storage (Optional)
+  # ===========================================================================
+  # Enable for improved performance with caching
+  # Set REDIS_URL=redis://redis:6379 in your .env file
+  #
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: kubeai-redis
+  #   command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+  #   volumes:
+  #     - redis_data:/data
+  #   ports:
+  #     - "6379:6379"
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+  #   networks:
+  #     - kubeai-network
+
+  # ===========================================================================
+  # Jaeger - Distributed Tracing (Optional)
+  # ===========================================================================
+  # Enable for distributed tracing visualization
+  # Set OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317 in your .env file
+  #
+  # jaeger:
+  #   image: jaegertracing/all-in-one:1.52
+  #   container_name: kubeai-jaeger
+  #   environment:
+  #     COLLECTOR_OTLP_ENABLED: "true"
+  #   ports:
+  #     - "16686:16686"  # Jaeger UI
+  #     - "4317:4317"    # OTLP gRPC
+  #     - "4318:4318"    # OTLP HTTP
+  #   networks:
+  #     - kubeai-network
+
+  # ===========================================================================
+  # Development Mode Overrides
+  # ===========================================================================
+  # These settings are useful during development
+
+  ai-agent:
+    # Mount source code for hot reloading during development
+    # volumes:
+    #   - ../ai-incident-agent:/app:cached
+    environment:
+      # Enable debug mode
+      LOG_LEVEL: "DEBUG"
+      # Disable auth for easier testing
+      INCIDENT_AGENT_AUTH_ENABLED: "false"
+      # Enable all demo features
+      LEARNING_ENABLED: "true"
+      ANONYMIZATION_ENABLED: "true"
+      FEEDBACK_COLLECTION_ENABLED: "true"
+
+  # Development dashboard with live reloading
+  # dashboard:
+  #   volumes:
+  #     - ../incident-dashboard/src:/app/src:cached
+  #   environment:
+  #     NODE_ENV: "development"
+
+# =============================================================================
+# Additional Volumes for Optional Services
+# =============================================================================
+# volumes:
+#   ollama_data:
+#     name: kubeai-ollama-data
+#   redis_data:
+#     name: kubeai-redis-data

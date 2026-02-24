@@ -1,0 +1,154 @@
+# =============================================================================
+# Pod Security Standards - Restricted Namespace Configuration
+# =============================================================================
+#
+# This configuration enforces the "restricted" Pod Security Standard (PSS),
+# which is the most restrictive policy and follows current Pod hardening best
+# practices.
+#
+# The restricted policy is intended for security-critical applications and
+# lower-trust users. It requires pods to:
+#   - Run as non-root
+#   - Use a read-only root filesystem (recommended)
+#   - Drop all capabilities
+#   - Disallow privilege escalation
+#   - Use seccomp RuntimeDefault or Localhost profile
+#   - Not use hostNetwork, hostPID, hostIPC
+#   - Not use hostPath volumes
+#
+# Labels:
+#   - enforce: Violations will reject the pod
+#   - audit: Violations will be logged in the audit log
+#   - warn: Violations will trigger a user-facing warning
+#
+# Reference: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+# =============================================================================
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: restricted-workloads
+  labels:
+    # Enforce restricted policy - pods violating this will be rejected
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+
+    # Audit mode - violations are logged in audit log
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+
+    # Warn mode - violations trigger user-facing warnings
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+
+    # Custom labels for identification
+    security-level: restricted
+    environment: production
+  annotations:
+    description: |
+      Namespace for workloads requiring the highest security standards.
+      All pods must comply with the restricted Pod Security Standard.
+    security-policy: |
+      This namespace enforces:
+      - Pods must run as non-root user
+      - Privilege escalation is disallowed
+      - All capabilities must be dropped
+      - Seccomp profile must be RuntimeDefault or Localhost
+      - HostPath volumes are not allowed
+      - Host namespaces (network, PID, IPC) are not allowed
+
+---
+# Example ResourceQuota to limit resource consumption in restricted namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: restricted-resource-quota
+  namespace: restricted-workloads
+spec:
+  hard:
+    # Limit number of pods
+    pods: "50"
+    # Limit compute resources
+    requests.cpu: "20"
+    requests.memory: 40Gi
+    limits.cpu: "40"
+    limits.memory: 80Gi
+    # Limit storage
+    persistentvolumeclaims: "20"
+    requests.storage: 100Gi
+    # Limit services
+    services: "20"
+    services.loadbalancers: "2"
+    services.nodeports: "5"
+
+---
+# LimitRange to set default resource limits and prevent unbounded resource usage
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: restricted-limit-range
+  namespace: restricted-workloads
+spec:
+  limits:
+    - type: Container
+      # Default limits if not specified
+      default:
+        cpu: "500m"
+        memory: 512Mi
+      # Default requests if not specified
+      defaultRequest:
+        cpu: "100m"
+        memory: 128Mi
+      # Maximum allowed
+      max:
+        cpu: "4"
+        memory: 8Gi
+      # Minimum required
+      min:
+        cpu: "50m"
+        memory: 64Mi
+    - type: PersistentVolumeClaim
+      max:
+        storage: 50Gi
+      min:
+        storage: 1Gi
+
+---
+# NetworkPolicy to restrict ingress/egress traffic in restricted namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: restricted-workloads
+spec:
+  # Apply to all pods in namespace
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  # Default deny all - specific policies must explicitly allow traffic
+  ingress: []
+  egress: []
+
+---
+# NetworkPolicy to allow DNS egress (required for most workloads)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: restricted-workloads
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

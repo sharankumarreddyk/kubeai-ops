@@ -1,0 +1,174 @@
+{{- if .Values.aiAgent.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeai-ops.aiAgent.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.aiAgent.autoscaling.enabled }}
+  replicas: {{ .Values.aiAgent.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kubeai-ops.aiAgent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/ai-agent-configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/ai-agent-secret.yaml") . | sha256sum }}
+        {{- with .Values.aiAgent.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "kubeai-ops.aiAgent.labels" . | nindent 8 }}
+        {{- with .Values.aiAgent.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "kubeai-ops.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "kubeai-ops.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.aiAgent.podSecurityContext | nindent 8 }}
+      containers:
+        - name: ai-agent
+          securityContext:
+            {{- toYaml .Values.aiAgent.securityContext | nindent 12 }}
+          image: {{ include "kubeai-ops.aiAgent.image" . }}
+          imagePullPolicy: {{ .Values.aiAgent.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            # AI Provider Configuration
+            - name: AI_PROVIDER
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+                  key: AI_PROVIDER
+            - name: AI_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+                  key: AI_MODEL
+            - name: AI_MAX_TOKENS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+                  key: AI_MAX_TOKENS
+            - name: AI_TEMPERATURE
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+                  key: AI_TEMPERATURE
+            # API Keys
+            {{- if eq .Values.aiAgent.config.provider "openai" }}
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kubeai-ops.apiKeys.secretName" . }}
+                  key: {{ .Values.aiAgent.apiKeys.openaiKeyRef }}
+            {{- else if eq .Values.aiAgent.config.provider "anthropic" }}
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kubeai-ops.apiKeys.secretName" . }}
+                  key: {{ .Values.aiAgent.apiKeys.anthropicKeyRef }}
+            {{- end }}
+            # Database Configuration
+            - name: DATABASE_HOST
+              value: {{ include "kubeai-ops.postgresql.host" . | quote }}
+            - name: DATABASE_PORT
+              value: {{ include "kubeai-ops.postgresql.port" . | quote }}
+            - name: DATABASE_NAME
+              value: {{ include "kubeai-ops.postgresql.database" . | quote }}
+            - name: DATABASE_USER
+              value: {{ include "kubeai-ops.postgresql.username" . | quote }}
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kubeai-ops.postgresql.secretName" . }}
+                  key: {{ include "kubeai-ops.postgresql.passwordKey" . }}
+            {{- if not .Values.postgresql.enabled }}
+            - name: DATABASE_SSL_MODE
+              value: {{ .Values.postgresql.external.sslMode | quote }}
+            {{- end }}
+            # Prometheus Configuration
+            {{- if .Values.prometheus.enabled }}
+            - name: PROMETHEUS_URL
+              value: {{ include "kubeai-ops.prometheus.url" . | quote }}
+            {{- if .Values.prometheus.existing.authSecret }}
+            - name: PROMETHEUS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.prometheus.existing.authSecret }}
+                  key: {{ .Values.prometheus.existing.tokenKey }}
+            {{- end }}
+            {{- end }}
+            # Slack Configuration
+            {{- if .Values.slack.enabled }}
+            - name: SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kubeai-ops.slack.secretName" . }}
+                  key: {{ .Values.slack.webhook.urlKey }}
+            - name: SLACK_CHANNEL
+              value: {{ .Values.slack.config.channel | quote }}
+            {{- end }}
+            # PagerDuty Configuration
+            {{- if .Values.pagerduty.enabled }}
+            - name: PAGERDUTY_ROUTING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kubeai-ops.pagerduty.secretName" . }}
+                  key: {{ .Values.pagerduty.config.routingKeyRef }}
+            {{- end }}
+            # Kubernetes Configuration
+            - name: KUBERNETES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          livenessProbe:
+            {{- toYaml .Values.aiAgent.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.aiAgent.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.aiAgent.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: cache
+              mountPath: /app/.cache
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+        - name: cache
+          emptyDir: {}
+      {{- with .Values.aiAgent.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.aiAgent.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.aiAgent.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

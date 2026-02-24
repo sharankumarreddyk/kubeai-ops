@@ -1,0 +1,110 @@
+# Strategic merge patches for local deployment configuration
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+spec:
+  template:
+    spec:
+      containers:
+        - name: api-gateway
+          env:
+            - name: ENVIRONMENT
+              value: "local"
+            - name: LOG_LEVEL
+              value: "DEBUG"
+            - name: AWS_ENDPOINT_URL
+              value: "http://localstack:4566"
+            - name: AWS_ACCESS_KEY_ID
+              value: "test"
+            - name: AWS_SECRET_ACCESS_KEY
+              value: "test"
+          imagePullPolicy: Never
+          livenessProbe:
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: order-service
+          env:
+            - name: ENVIRONMENT
+              value: "local"
+            - name: LOG_LEVEL
+              value: "DEBUG"
+            - name: AWS_ENDPOINT_URL
+              value: "http://localstack:4566"
+            - name: DATABASE_URL
+              value: "postgresql://postgres:postgres@postgres:5432/orders"
+          imagePullPolicy: Never
+          livenessProbe:
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: notification-service
+          env:
+            - name: ENVIRONMENT
+              value: "local"
+            - name: LOG_LEVEL
+              value: "DEBUG"
+            - name: AWS_ENDPOINT_URL
+              value: "http://localstack:4566"
+            - name: SQS_ENDPOINT
+              value: "http://localstack:4566"
+          imagePullPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: user-service
+          env:
+            - name: ENVIRONMENT
+              value: "local"
+            - name: LOG_LEVEL
+              value: "DEBUG"
+            - name: DATABASE_URL
+              value: "postgresql://postgres:postgres@postgres:5432/users"
+          imagePullPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: inventory-service
+          env:
+            - name: ENVIRONMENT
+              value: "local"
+            - name: LOG_LEVEL
+              value: "DEBUG"
+            - name: DATABASE_URL
+              value: "postgresql://postgres:postgres@postgres:5432/inventory"
+          imagePullPolicy: Never

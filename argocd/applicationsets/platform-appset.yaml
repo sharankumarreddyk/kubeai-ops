@@ -1,0 +1,133 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-components
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: platform-appset
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: applicationset
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+spec:
+  # List generator for platform components
+  generators:
+    - list:
+        elements:
+          - name: ingress-nginx
+            namespace: ingress-nginx
+            chart: ingress-nginx
+            repoURL: https://kubernetes.github.io/ingress-nginx
+            targetRevision: 4.9.0
+            project: platform
+            syncWave: "-3"
+            valuesFile: platform/ingress-nginx/values.yaml
+
+          - name: cert-manager
+            namespace: cert-manager
+            chart: cert-manager
+            repoURL: https://charts.jetstack.io
+            targetRevision: v1.13.3
+            project: platform
+            syncWave: "-4"
+            valuesFile: platform/cert-manager/values.yaml
+
+          - name: external-dns
+            namespace: external-dns
+            chart: external-dns
+            repoURL: https://kubernetes-sigs.github.io/external-dns
+            targetRevision: 1.14.3
+            project: platform
+            syncWave: "-2"
+            valuesFile: platform/external-dns/values.yaml
+
+          - name: metrics-server
+            namespace: kube-system
+            chart: metrics-server
+            repoURL: https://kubernetes-sigs.github.io/metrics-server
+            targetRevision: 3.11.0
+            project: platform
+            syncWave: "-5"
+            valuesFile: platform/metrics-server/values.yaml
+
+  template:
+    metadata:
+      name: 'platform-{{name}}'
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: '{{name}}'
+        app.kubernetes.io/part-of: gitops-platform
+        app.kubernetes.io/component: platform
+        app.kubernetes.io/managed-by: applicationset
+        tier: infrastructure
+      annotations:
+        argocd.argoproj.io/sync-wave: '{{syncWave}}'
+        notifications.argoproj.io/subscribe.on-sync-succeeded.slack: platform-deployments
+        notifications.argoproj.io/subscribe.on-sync-failed.slack: platform-alerts
+        notifications.argoproj.io/subscribe.on-health-degraded.slack: platform-alerts
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: '{{project}}'
+
+      source:
+        repoURL: '{{repoURL}}'
+        chart: '{{chart}}'
+        targetRevision: '{{targetRevision}}'
+        helm:
+          releaseName: '{{name}}'
+          valueFiles:
+            - '$values/{{valuesFile}}'
+
+      sources:
+        - repoURL: '{{repoURL}}'
+          chart: '{{chart}}'
+          targetRevision: '{{targetRevision}}'
+          helm:
+            releaseName: '{{name}}'
+            valueFiles:
+              - '$values/{{valuesFile}}'
+        - repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+          targetRevision: HEAD
+          ref: values
+
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{namespace}}'
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - ServerSideApply=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+
+      ignoreDifferences:
+        - group: admissionregistration.k8s.io
+          kind: ValidatingWebhookConfiguration
+          jsonPointers:
+            - /webhooks/0/clientConfig/caBundle
+        - group: admissionregistration.k8s.io
+          kind: MutatingWebhookConfiguration
+          jsonPointers:
+            - /webhooks/0/clientConfig/caBundle
+
+      revisionHistoryLimit: 5
+
+      info:
+        - name: Component
+          value: '{{name}}'
+        - name: Type
+          value: Platform Infrastructure
+
+  syncPolicy:
+    preserveResourcesOnDeletion: true

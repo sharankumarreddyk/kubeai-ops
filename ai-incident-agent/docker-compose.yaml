@@ -1,0 +1,321 @@
+# AI Incident Agent - Local Development Environment
+# Docker Compose configuration for running the agent with all dependencies
+
+version: "3.9"
+
+services:
+  # =============================================
+  # AI Incident Agent
+  # =============================================
+  ai-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    container_name: ai-incident-agent
+    hostname: ai-agent
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Application settings
+      - ENVIRONMENT=development
+      - CONFIG_PATH=/app/config/agent-config.yaml
+      - LOG_LEVEL=DEBUG
+      # Database
+      - DATABASE_URL=postgresql+asyncpg://agent:agentpass@postgres:5432/incidents
+      # Redis
+      - REDIS_URL=redis://redis:6379/0
+      # AI Engine
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-mock}
+      - AI_BACKEND=mock
+      # Prometheus
+      - PROMETHEUS_URL=http://prometheus:9090
+      # Notifications (optional)
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - PAGERDUTY_ROUTING_KEY=${PAGERDUTY_ROUTING_KEY:-}
+      # OpenTelemetry
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - OTEL_SERVICE_NAME=ai-incident-agent
+      # Kubernetes (disabled in local dev)
+      - KUBERNETES_IN_CLUSTER=false
+    volumes:
+      - ./:/app:cached
+      - ./config:/app/config:ro
+      - ~/.kube/config:/home/agent/.kube/config:ro
+      - agent-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    networks:
+      - agent-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ai-agent.rule=Host(`agent.localhost`)"
+      - "traefik.http.services.ai-agent.loadbalancer.server.port=8000"
+
+  # =============================================
+  # PostgreSQL Database
+  # =============================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: ai-agent-postgres
+    hostname: postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_USER=agent
+      - POSTGRES_PASSWORD=agentpass
+      - POSTGRES_DB=incidents
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d incidents"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent-network
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=200"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "log_statement=all"
+
+  # =============================================
+  # Redis Cache
+  # =============================================
+  redis:
+    image: redis:7-alpine
+    container_name: ai-agent-redis
+    hostname: redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agent-network
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "256mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+
+  # =============================================
+  # Prometheus (Local Testing)
+  # =============================================
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: ai-agent-prometheus
+    hostname: prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.console.libraries=/usr/share/prometheus/console_libraries"
+      - "--web.console.templates=/usr/share/prometheus/consoles"
+      - "--web.enable-lifecycle"
+      - "--web.enable-remote-write-receiver"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - agent-network
+
+  # =============================================
+  # Loki (Log Aggregation - Local Testing)
+  # =============================================
+  loki:
+    image: grafana/loki:2.9.3
+    container_name: ai-agent-loki
+    hostname: loki
+    restart: unless-stopped
+    ports:
+      - "3100:3100"
+    volumes:
+      - loki-data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3100/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - agent-network
+
+  # =============================================
+  # Grafana (Visualization)
+  # =============================================
+  grafana:
+    image: grafana/grafana:10.2.3
+    container_name: ai-agent-grafana
+    hostname: grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=http://localhost:3000
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+      - loki
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - agent-network
+
+  # =============================================
+  # LocalStack (AWS Services Emulation)
+  # =============================================
+  localstack:
+    image: localstack/localstack:3.0
+    container_name: ai-agent-localstack
+    hostname: localstack
+    restart: unless-stopped
+    ports:
+      - "4566:4566"            # LocalStack Gateway
+      - "4510-4559:4510-4559"  # External services port range
+    environment:
+      - SERVICES=s3,sqs,sns,secretsmanager
+      - DEBUG=0
+      - DATA_DIR=/var/lib/localstack/data
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - AWS_DEFAULT_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+    volumes:
+      - localstack-data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./scripts/localstack-init.sh:/etc/localstack/init/ready.d/init.sh:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - agent-network
+
+  # =============================================
+  # OpenTelemetry Collector
+  # =============================================
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.91.0
+    container_name: ai-agent-otel
+    hostname: otel-collector
+    restart: unless-stopped
+    ports:
+      - "4317:4317"   # OTLP gRPC receiver
+      - "4318:4318"   # OTLP HTTP receiver
+      - "8888:8888"   # Prometheus metrics exposed by the collector
+      - "8889:8889"   # Prometheus exporter metrics
+    volumes:
+      - ./config/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    networks:
+      - agent-network
+
+  # =============================================
+  # Jaeger (Distributed Tracing)
+  # =============================================
+  jaeger:
+    image: jaegertracing/all-in-one:1.53
+    container_name: ai-agent-jaeger
+    hostname: jaeger
+    restart: unless-stopped
+    ports:
+      - "16686:16686"  # Jaeger UI
+      - "14268:14268"  # Accept jaeger.thrift
+      - "14250:14250"  # Accept model.proto
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - agent-network
+
+  # =============================================
+  # Mailhog (Email Testing)
+  # =============================================
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: ai-agent-mailhog
+    hostname: mailhog
+    restart: unless-stopped
+    ports:
+      - "1025:1025"  # SMTP server
+      - "8025:8025"  # Web UI
+    networks:
+      - agent-network
+
+# =============================================
+# Networks
+# =============================================
+networks:
+  agent-network:
+    driver: bridge
+    name: ai-agent-network
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+# =============================================
+# Volumes
+# =============================================
+volumes:
+  agent-data:
+    driver: local
+    name: ai-agent-data
+  postgres-data:
+    driver: local
+    name: ai-agent-postgres-data
+  redis-data:
+    driver: local
+    name: ai-agent-redis-data
+  prometheus-data:
+    driver: local
+    name: ai-agent-prometheus-data
+  loki-data:
+    driver: local
+    name: ai-agent-loki-data
+  grafana-data:
+    driver: local
+    name: ai-agent-grafana-data
+  localstack-data:
+    driver: local
+    name: ai-agent-localstack-data

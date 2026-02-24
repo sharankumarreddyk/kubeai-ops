@@ -1,0 +1,183 @@
+# Grafana Dashboard ConfigMaps
+# These ConfigMaps are used by the Grafana sidecar to automatically load dashboards
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-cluster-overview
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Platform"
+data:
+  cluster-overview.json: |
+    # Dashboard content loaded from dashboards/cluster-overview.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-node-metrics
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Platform"
+data:
+  node-metrics.json: |
+    # Dashboard content loaded from dashboards/node-metrics.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-application-metrics
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Platform"
+data:
+  application-metrics.json: |
+    # Dashboard content loaded from dashboards/application-metrics.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-slo
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "SLO"
+data:
+  slo-dashboard.json: |
+    # Dashboard content loaded from dashboards/slo-dashboard.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-api-gateway
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Services"
+data:
+  api-gateway-dashboard.json: |
+    # Dashboard content loaded from dashboards/api-gateway-dashboard.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-order-service
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Services"
+data:
+  order-service-dashboard.json: |
+    # Dashboard content loaded from dashboards/order-service-dashboard.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-notification-service
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: "Services"
+data:
+  notification-service-dashboard.json: |
+    # Dashboard content loaded from dashboards/notification-service-dashboard.json
+    # In production, use kustomize configMapGenerator or Helm to include the full JSON
+
+---
+# Kustomization file for generating ConfigMaps from dashboard files
+# Save this as kustomization.yaml in the grafana directory
+#
+# apiVersion: kustomize.config.k8s.io/v1beta1
+# kind: Kustomization
+#
+# namespace: monitoring
+#
+# configMapGenerator:
+#   - name: grafana-dashboard-cluster-overview
+#     files:
+#       - dashboards/cluster-overview.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "Platform"
+#
+#   - name: grafana-dashboard-node-metrics
+#     files:
+#       - dashboards/node-metrics.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "Platform"
+#
+#   - name: grafana-dashboard-application-metrics
+#     files:
+#       - dashboards/application-metrics.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "Platform"
+#
+#   - name: grafana-dashboard-slo
+#     files:
+#       - dashboards/slo-dashboard.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "SLO"
+#
+#   - name: grafana-dashboard-api-gateway
+#     files:
+#       - dashboards/api-gateway-dashboard.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "Services"
+#
+#   - name: grafana-dashboard-order-service
+#     files:
+#       - dashboards/order-service-dashboard.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "Services"
+#
+#   - name: grafana-dashboard-notification-service
+#     files:
+#       - dashboards/notification-service-dashboard.json
+#     options:
+#       labels:
+#         grafana_dashboard: "1"
+#       annotations:
+#         grafana_folder: "Services"
+#
+# generatorOptions:
+#   disableNameSuffixHash: true

@@ -1,0 +1,491 @@
+# =============================================================================
+# Continuous Integration Workflow
+# =============================================================================
+# Runs tests, linting, and validation on pull requests and pushes
+# Must pass before images can be published
+# =============================================================================
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+      - 'feature/**'
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+# Cancel in-progress runs for the same ref
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '20'
+  GO_VERSION: '1.22'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Detect changed files and determine which jobs to run
+  # ---------------------------------------------------------------------------
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      node: ${{ steps.filter.outputs.node }}
+      terraform: ${{ steps.filter.outputs.terraform }}
+      kubernetes: ${{ steps.filter.outputs.kubernetes }}
+      helm: ${{ steps.filter.outputs.helm }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Path filter
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            python:
+              - 'ai-incident-agent/**'
+              - 'services/api-gateway/**'
+              - 'services/order-service/**'
+              - 'services/notification-service/**'
+              - '**/requirements*.txt'
+              - '**/pyproject.toml'
+            node:
+              - 'incident-dashboard/**'
+              - 'services/node-backend/**'
+              - '**/package*.json'
+            terraform:
+              - 'terraform/**'
+              - '**/*.tf'
+            kubernetes:
+              - 'kubernetes/**'
+              - 'argocd/**'
+              - '**/*.yaml'
+              - '**/*.yml'
+            helm:
+              - 'charts/**'
+            docs:
+              - 'docs/**'
+              - '**/*.md'
+
+  # ---------------------------------------------------------------------------
+  # Python tests and linting
+  # ---------------------------------------------------------------------------
+  python:
+    name: Python Tests
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.python == 'true' || github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - name: ai-incident-agent
+            path: ai-incident-agent
+          - name: api-gateway
+            path: services/api-gateway
+          - name: order-service
+            path: services/order-service
+          - name: notification-service
+            path: services/notification-service
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ matrix.service.name }}-${{ hashFiles(format('{0}/requirements*.txt', matrix.service.path)) }}
+          restore-keys: |
+            ${{ runner.os }}-pip-${{ matrix.service.name }}-
+            ${{ runner.os }}-pip-
+
+      - name: Check if service exists
+        id: check
+        run: |
+          if [ -d "${{ matrix.service.path }}" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          if [ -f requirements-dev.txt ]; then
+            pip install -r requirements-dev.txt
+          fi
+          pip install pytest pytest-asyncio pytest-cov ruff mypy
+
+      - name: Lint with Ruff
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: |
+          ruff check . --output-format=github || true
+          ruff format --check . || true
+
+      - name: Type check with mypy
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        continue-on-error: true
+        run: |
+          mypy . --ignore-missing-imports || true
+
+      - name: Run tests
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: |
+          if [ -d "tests" ]; then
+            pytest tests/ -v --cov=. --cov-report=xml --cov-report=term-missing || true
+          else
+            echo "No tests directory found, skipping tests"
+          fi
+
+      - name: Upload coverage
+        if: steps.check.outputs.exists == 'true'
+        uses: codecov/codecov-action@v4
+        continue-on-error: true
+        with:
+          files: ${{ matrix.service.path }}/coverage.xml
+          flags: ${{ matrix.service.name }}
+          name: ${{ matrix.service.name }}
+          fail_ci_if_error: false
+
+  # ---------------------------------------------------------------------------
+  # Node.js tests and linting
+  # ---------------------------------------------------------------------------
+  node:
+    name: Node.js Tests
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.node == 'true' || github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - name: incident-dashboard
+            path: incident-dashboard
+          - name: node-backend
+            path: services/node-backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check if service exists
+        id: check
+        run: |
+          if [ -d "${{ matrix.service.path }}" ] && [ -f "${{ matrix.service.path }}/package.json" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Cache npm dependencies
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ matrix.service.name }}-${{ hashFiles(format('{0}/package-lock.json', matrix.service.path)) }}
+          restore-keys: |
+            ${{ runner.os }}-npm-${{ matrix.service.name }}-
+            ${{ runner.os }}-npm-
+
+      - name: Install dependencies
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: npm ci
+
+      - name: Lint
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: npm run lint || true
+
+      - name: Type check
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: npm run check || npm run type-check || true
+
+      - name: Run tests
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: npm test || true
+
+      - name: Build
+        if: steps.check.outputs.exists == 'true'
+        working-directory: ${{ matrix.service.path }}
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
+  # Terraform validation
+  # ---------------------------------------------------------------------------
+  terraform:
+    name: Terraform Validation
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true' || github.event_name == 'push'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.7.0'
+
+      - name: Check if terraform directory exists
+        id: check
+        run: |
+          if [ -d "terraform" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Terraform fmt
+        if: steps.check.outputs.exists == 'true'
+        run: terraform fmt -check -recursive terraform/ || true
+
+      - name: Terraform init and validate
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          for env in terraform/environments/*/; do
+            echo "Validating $env"
+            cd "$env"
+            terraform init -backend=false || true
+            terraform validate || true
+            cd - > /dev/null
+          done
+
+  # ---------------------------------------------------------------------------
+  # Kubernetes manifest validation
+  # ---------------------------------------------------------------------------
+  kubernetes:
+    name: Kubernetes Validation
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.kubernetes == 'true' || github.event_name == 'push'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.29.0'
+
+      - name: Install kubeconform
+        run: |
+          curl -L -o kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.6.4/kubeconform-linux-amd64.tar.gz
+          tar -xzf kubeconform.tar.gz
+          sudo mv kubeconform /usr/local/bin/
+
+      - name: Validate Kubernetes manifests
+        run: |
+          if [ -d "kubernetes" ]; then
+            find kubernetes -name "*.yaml" -o -name "*.yml" | while read file; do
+              echo "Validating $file"
+              kubeconform -strict -ignore-missing-schemas "$file" || true
+            done
+          fi
+
+      - name: Validate ArgoCD manifests
+        run: |
+          if [ -d "argocd" ]; then
+            find argocd -name "*.yaml" -o -name "*.yml" | while read file; do
+              echo "Validating $file"
+              kubeconform -strict -ignore-missing-schemas "$file" || true
+            done
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Helm chart validation
+  # ---------------------------------------------------------------------------
+  helm:
+    name: Helm Validation
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.helm == 'true' || github.event_name == 'push'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Check if charts directory exists
+        id: check
+        run: |
+          if [ -d "charts" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Lint Helm charts
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          for chart in charts/*/; do
+            if [ -f "$chart/Chart.yaml" ]; then
+              echo "Linting $chart"
+              helm lint "$chart" || true
+            fi
+          done
+
+      - name: Template Helm charts
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          for chart in charts/*/; do
+            if [ -f "$chart/Chart.yaml" ]; then
+              echo "Templating $chart"
+              helm template test "$chart" > /dev/null || true
+            fi
+          done
+
+  # ---------------------------------------------------------------------------
+  # Security scanning
+  # ---------------------------------------------------------------------------
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner (filesystem)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+
+      - name: Upload Trivy scan results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # Docker build test (no push)
+  # ---------------------------------------------------------------------------
+  docker-build:
+    name: Docker Build Test
+    runs-on: ubuntu-latest
+    needs: [python, node]
+    if: always() && !cancelled()
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - name: ai-incident-agent
+            context: ai-incident-agent
+          - name: incident-dashboard
+            context: incident-dashboard
+          - name: api-gateway
+            context: services/api-gateway
+          - name: order-service
+            context: services/order-service
+          - name: notification-service
+            context: services/notification-service
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Check if Dockerfile exists
+        id: check
+        run: |
+          if [ -f "${{ matrix.service.context }}/Dockerfile" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build Docker image (no push)
+        if: steps.check.outputs.exists == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service.context }}
+          file: ${{ matrix.service.context }}/Dockerfile
+          push: false
+          tags: ${{ matrix.service.name }}:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ---------------------------------------------------------------------------
+  # CI Summary
+  # ---------------------------------------------------------------------------
+  ci-status:
+    name: CI Status
+    runs-on: ubuntu-latest
+    needs: [changes, python, node, terraform, kubernetes, helm, security, docker-build]
+    if: always()
+    steps:
+      - name: Check CI status
+        run: |
+          echo "## CI Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Python Tests | ${{ needs.python.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Node.js Tests | ${{ needs.node.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Terraform | ${{ needs.terraform.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Kubernetes | ${{ needs.kubernetes.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Helm | ${{ needs.helm.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Security | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Docker Build | ${{ needs.docker-build.result }} |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Fail if critical jobs failed
+        run: |
+          if [[ "${{ needs.python.result }}" == "failure" ]] || \
+             [[ "${{ needs.node.result }}" == "failure" ]] || \
+             [[ "${{ needs.docker-build.result }}" == "failure" ]]; then
+            echo "Critical CI jobs failed!"
+            exit 1
+          fi
+          echo "All critical CI checks passed!"

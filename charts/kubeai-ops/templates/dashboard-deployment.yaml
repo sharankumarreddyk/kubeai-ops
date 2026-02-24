@@ -1,0 +1,105 @@
+{{- if .Values.dashboard.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubeai-ops.dashboard.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeai-ops.dashboard.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.dashboard.autoscaling.enabled }}
+  replicas: {{ .Values.dashboard.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kubeai-ops.dashboard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- with .Values.dashboard.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "kubeai-ops.dashboard.labels" . | nindent 8 }}
+        {{- with .Values.dashboard.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "kubeai-ops.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "kubeai-ops.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.dashboard.podSecurityContext | nindent 8 }}
+      containers:
+        - name: dashboard
+          securityContext:
+            {{- toYaml .Values.dashboard.securityContext | nindent 12 }}
+          image: {{ include "kubeai-ops.dashboard.image" . }}
+          imagePullPolicy: {{ .Values.dashboard.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            # API Configuration
+            - name: API_ENDPOINT
+              {{- if .Values.dashboard.config.apiEndpoint }}
+              value: {{ .Values.dashboard.config.apiEndpoint | quote }}
+              {{- else }}
+              value: "http://{{ include "kubeai-ops.aiAgent.fullname" . }}:{{ .Values.aiAgent.service.port }}"
+              {{- end }}
+            - name: REFRESH_INTERVAL
+              value: {{ .Values.dashboard.config.refreshInterval | quote }}
+            - name: DARK_MODE
+              value: {{ .Values.dashboard.config.darkMode | quote }}
+            - name: MAX_INCIDENTS
+              value: {{ .Values.dashboard.config.maxIncidents | quote }}
+            # Database Configuration (for direct queries)
+            - name: DATABASE_HOST
+              value: {{ include "kubeai-ops.postgresql.host" . | quote }}
+            - name: DATABASE_PORT
+              value: {{ include "kubeai-ops.postgresql.port" . | quote }}
+            - name: DATABASE_NAME
+              value: {{ include "kubeai-ops.postgresql.database" . | quote }}
+            - name: DATABASE_USER
+              value: {{ include "kubeai-ops.postgresql.username" . | quote }}
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kubeai-ops.postgresql.secretName" . }}
+                  key: {{ include "kubeai-ops.postgresql.passwordKey" . }}
+            {{- if not .Values.postgresql.enabled }}
+            - name: DATABASE_SSL_MODE
+              value: {{ .Values.postgresql.external.sslMode | quote }}
+            {{- end }}
+            # Node environment
+            - name: NODE_ENV
+              value: "production"
+          livenessProbe:
+            {{- toYaml .Values.dashboard.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.dashboard.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: nextjs-cache
+              mountPath: /app/.next/cache
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: nextjs-cache
+          emptyDir: {}
+      {{- with .Values.dashboard.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dashboard.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dashboard.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -1,0 +1,73 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: notification-service-prod
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: application
+    environment: prod
+    team: notifications
+  annotations:
+    argocd.argoproj.io/sync-wave: "30"
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: prod-deployments
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: prod-alerts
+    notifications.argoproj.io/subscribe.on-health-degraded.slack: prod-alerts
+    notifications.argoproj.io/subscribe.on-sync-succeeded.email: notifications-team@example.com
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: applications
+
+  source:
+    repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+    targetRevision: main
+    path: services/notification-service/kubernetes/overlays/prod
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: prod
+
+  # Manual sync for production
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+      - Validate=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m
+
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: ''
+      kind: Service
+      jsonPointers:
+        - /spec/clusterIP
+        - /spec/clusterIPs
+    - group: ''
+      kind: Secret
+      jsonPointers:
+        - /data
+
+  revisionHistoryLimit: 20
+
+  info:
+    - name: Environment
+      value: Production
+    - name: Team
+      value: Notifications
+    - name: Slack Channel
+      value: '#prod-deployments'
+    - name: On-Call
+      value: 'https://pagerduty.com/notifications-service'

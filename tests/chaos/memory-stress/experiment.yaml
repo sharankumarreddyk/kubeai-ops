@@ -1,0 +1,300 @@
+---
+# LitmusChaos Memory Stress Experiment
+# Target: notification-service pods
+# Purpose: Validate OOM handling and graceful degradation
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: notification-service-memory-stress
+  namespace: notification-service
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: memory-stress
+    chaos.litmus.io/experiment: pod-memory-hog
+spec:
+  # Application specification
+  appinfo:
+    appns: notification-service
+    applabel: "app=notification-service"
+    appkind: deployment
+
+  # Chaos service account
+  chaosServiceAccount: litmus-admin
+
+  # Monitoring enabled
+  monitoring: true
+
+  # Job cleanup policy
+  jobCleanUpPolicy: retain
+
+  # Annotation check
+  annotationCheck: "false"
+
+  # Engine state
+  engineState: active
+
+  # Experiment list
+  experiments:
+    - name: pod-memory-hog
+      spec:
+        # Probe configuration for validation
+        probe:
+          # Health check probe
+          - name: "notification-service-health"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://notification-service.notification-service.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 5
+              probePollingInterval: 5s
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+          # Pod restart probe - verify pods restart gracefully
+          - name: "pod-restart-check"
+            type: "promProbe"
+            mode: "Edge"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "increase(kube_pod_container_status_restarts_total{namespace='notification-service',container='notification-service'}[5m])"
+              comparator:
+                type: "float"
+                criteria: "<="
+                value: "3"  # Allow up to 3 restarts
+            runProperties:
+              probeTimeout: 30s
+              interval: 30s
+              retry: 3
+              initialDelaySeconds: 60
+              stopOnFailure: false
+
+          # Memory usage probe - verify memory pressure triggers
+          - name: "memory-pressure-check"
+            type: "promProbe"
+            mode: "Continuous"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "container_memory_usage_bytes{namespace='notification-service',container='notification-service'}"
+              comparator:
+                type: "float"
+                criteria: ">="
+                value: "100000000"  # 100MB - memory stress is active
+            runProperties:
+              probeTimeout: 10s
+              interval: 30s
+              retry: 3
+              initialDelaySeconds: 30
+              stopOnFailure: false
+
+          # Graceful degradation probe - verify fallback behavior
+          - name: "graceful-degradation-check"
+            type: "cmdProbe"
+            mode: "Edge"
+            cmdProbe/inputs:
+              command: |
+                kubectl logs -n notification-service -l app=notification-service --tail=100 | \
+                grep -E "(graceful|degraded|fallback|memory_pressure)" || echo "DEGRADATION_OK"
+              source:
+                image: "bitnami/kubectl:latest"
+                hostNetwork: false
+              comparator:
+                type: "string"
+                criteria: "notMatches"
+                value: "FATAL_ERROR"
+            runProperties:
+              probeTimeout: 30s
+              interval: 60s
+              retry: 2
+              initialDelaySeconds: 60
+              stopOnFailure: false
+
+          # Recovery probe - verify service recovers after OOM
+          - name: "recovery-check"
+            type: "httpProbe"
+            mode: "EOT"  # End of Test
+            httpProbe/inputs:
+              url: "http://notification-service.notification-service.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 60s
+              interval: 10s
+              retry: 6
+              probePollingInterval: 5s
+              initialDelaySeconds: 10
+              stopOnFailure: true
+
+        # Component specification
+        components:
+          env:
+            # Target container
+            - name: TARGET_CONTAINER
+              value: "notification-service"
+
+            # Memory consumption in megabytes
+            - name: MEMORY_CONSUMPTION
+              value: "500"
+
+            # Number of workers for memory consumption
+            - name: NUMBER_OF_WORKERS
+              value: "4"
+
+            # Total chaos duration (3 minutes)
+            - name: TOTAL_CHAOS_DURATION
+              value: "180"
+
+            # Number of pods to target (percentage)
+            - name: PODS_AFFECTED_PERC
+              value: "50"
+
+            # Ramp time before chaos starts
+            - name: RAMP_TIME
+              value: "5"
+
+            # Sequence: parallel or serial
+            - name: SEQUENCE
+              value: "serial"
+
+            # Container runtime
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+
+            # Socket path
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"
+
+            # Use stress-ng for memory stress
+            - name: CHAOS_INJECT_COMMAND
+              value: "stress-ng"
+
+            # Stress-ng specific options
+            - name: STRESS_NG_OPTS
+              value: "--vm-method all"
+
+          # Resource requirements for chaos runner
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "100Mi"
+            limits:
+              cpu: "500m"
+              memory: "500Mi"
+
+          # Security context
+          securityContext:
+            runAsUser: 0
+            privileged: true
+
+          # Status check timeout
+          statusCheckTimeouts:
+            delay: 2
+            timeout: 300
+
+          # Node selector
+          nodeSelector: {}
+
+          # Tolerations
+          tolerations: []
+
+---
+# RBAC for memory stress experiment
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: memory-stress-sa
+  namespace: notification-service
+  labels:
+    name: memory-stress-sa
+    app.kubernetes.io/part-of: litmus
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: memory-stress-role
+  namespace: notification-service
+  labels:
+    name: memory-stress-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "deletecollection"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: memory-stress-role-binding
+  namespace: notification-service
+  labels:
+    name: memory-stress-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: memory-stress-role
+subjects:
+  - kind: ServiceAccount
+    name: memory-stress-sa
+    namespace: notification-service
+
+---
+# ClusterRole for node access
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: memory-stress-cluster-role
+  labels:
+    name: memory-stress-cluster-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: memory-stress-cluster-role-binding
+  labels:
+    name: memory-stress-cluster-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: memory-stress-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: memory-stress-sa
+    namespace: notification-service

@@ -1,0 +1,52 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: local-overlay
+
+namespace: gitops-local
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - configmaps/config-overrides.yaml
+  - secrets/secrets.yaml
+
+patches:
+  - path: patches/deployment-patches.yaml
+  - path: patches/resource-patches.yaml
+  - path: patches/replica-patches.yaml
+
+images:
+  - name: api-gateway
+    newName: localhost:5001/api-gateway
+    newTag: local
+  - name: order-service
+    newName: localhost:5001/order-service
+    newTag: local
+  - name: notification-service
+    newName: localhost:5001/notification-service
+    newTag: local
+  - name: user-service
+    newName: localhost:5001/user-service
+    newTag: local
+  - name: inventory-service
+    newName: localhost:5001/inventory-service
+    newTag: local
+
+commonLabels:
+  environment: local
+  managed-by: kustomize
+
+configMapGenerator:
+  - name: local-env-config
+    behavior: create
+    literals:
+      - ENVIRONMENT=local
+      - LOG_LEVEL=DEBUG
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - LOCALSTACK_HOSTNAME=localstack
+      - AWS_DEFAULT_REGION=us-east-1
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
+      - METRICS_ENABLED=true
+      - TRACING_ENABLED=true

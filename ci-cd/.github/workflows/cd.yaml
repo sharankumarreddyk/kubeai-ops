@@ -1,0 +1,1618 @@
+# Continuous Deployment Pipeline for GitOps Platform
+# This pipeline handles multi-environment deployments with GitOps practices
+# Supports canary, blue-green, and rolling deployment strategies
+
+name: Continuous Deployment
+
+on:
+  # Trigger on push to main after CI passes
+  push:
+    branches:
+      - main
+    paths:
+      - 'services/**'
+      - 'kubernetes/**'
+      - '.github/workflows/cd.yaml'
+
+  # Manual deployment with environment selection
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target deployment environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+        default: dev
+      services:
+        description: 'Services to deploy (comma-separated or "all")'
+        required: false
+        default: 'all'
+      deployment_strategy:
+        description: 'Deployment strategy'
+        required: false
+        type: choice
+        options:
+          - rolling
+          - canary
+          - blue-green
+        default: rolling
+      canary_percentage:
+        description: 'Canary traffic percentage (for canary strategy)'
+        required: false
+        default: '10'
+      skip_tests:
+        description: 'Skip verification tests'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Dry run - do not apply changes'
+        required: false
+        type: boolean
+        default: false
+
+  # Trigger on release tags
+  release:
+    types: [published]
+
+  # Trigger after CI workflow completes successfully
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types:
+      - completed
+    branches:
+      - main
+
+# Concurrency control - only one deployment per environment at a time
+concurrency:
+  group: cd-${{ github.event.inputs.environment || 'dev' }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # AWS Configuration
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY_PREFIX: gitops
+
+  # GitOps Configuration
+  GITOPS_REPO: ${{ github.repository }}
+  GITOPS_BRANCH: main
+  KUBERNETES_PATH: kubernetes/overlays
+
+  # ArgoCD Configuration
+  ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+  ARGOCD_APP_PREFIX: gitops-platform
+
+  # Services Configuration
+  SERVICES: '["api-gateway", "order-service", "notification-service", "user-service", "inventory-service"]'
+
+  # Deployment timeouts
+  SYNC_TIMEOUT: 600
+  HEALTH_TIMEOUT: 300
+
+jobs:
+  # ===========================================================================
+  # Job 1: Prepare - Determine deployment parameters
+  # ===========================================================================
+  prepare:
+    name: Prepare Deployment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.set-env.outputs.environment }}
+      image_tag: ${{ steps.set-tag.outputs.image_tag }}
+      services: ${{ steps.set-services.outputs.services }}
+      deployment_strategy: ${{ steps.set-strategy.outputs.strategy }}
+      canary_percentage: ${{ steps.set-strategy.outputs.canary_percentage }}
+      is_release: ${{ steps.set-tag.outputs.is_release }}
+      release_version: ${{ steps.set-tag.outputs.release_version }}
+      deployment_id: ${{ steps.metadata.outputs.deployment_id }}
+      triggered_by: ${{ steps.metadata.outputs.triggered_by }}
+      commit_sha: ${{ steps.metadata.outputs.commit_sha }}
+      short_sha: ${{ steps.metadata.outputs.short_sha }}
+      skip_tests: ${{ steps.set-options.outputs.skip_tests }}
+      dry_run: ${{ steps.set-options.outputs.dry_run }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine target environment
+        id: set-env
+        run: |
+          # Determine environment based on trigger type
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            ENV="${{ github.event.inputs.environment }}"
+          elif [[ "${{ github.event_name }}" == "release" ]]; then
+            # Releases go through staging first, then production via promotion
+            ENV="staging"
+          elif [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            # CI completion triggers dev deployment
+            ENV="dev"
+          else
+            # Default push to main goes to dev
+            ENV="dev"
+          fi
+
+          echo "environment=${ENV}" >> $GITHUB_OUTPUT
+          echo "::notice title=Target Environment::Deploying to ${ENV}"
+
+      - name: Set image tags
+        id: set-tag
+        run: |
+          IS_RELEASE="false"
+          RELEASE_VERSION=""
+
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            # Use release tag for releases
+            TAG="${{ github.event.release.tag_name }}"
+            IS_RELEASE="true"
+            RELEASE_VERSION="${TAG}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            # Tagged version
+            TAG="${GITHUB_REF#refs/tags/}"
+            IS_RELEASE="true"
+            RELEASE_VERSION="${TAG}"
+          else
+            # Use commit SHA for branch deployments
+            TAG="${{ github.sha }}"
+          fi
+
+          echo "image_tag=${TAG}" >> $GITHUB_OUTPUT
+          echo "is_release=${IS_RELEASE}" >> $GITHUB_OUTPUT
+          echo "release_version=${RELEASE_VERSION}" >> $GITHUB_OUTPUT
+          echo "::notice title=Image Tag::Using image tag: ${TAG}"
+
+      - name: Determine services to deploy
+        id: set-services
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            INPUT_SERVICES="${{ github.event.inputs.services }}"
+            if [[ "${INPUT_SERVICES}" == "all" || -z "${INPUT_SERVICES}" ]]; then
+              SERVICES='["api-gateway","order-service","notification-service","user-service","inventory-service"]'
+            else
+              # Convert comma-separated to JSON array
+              SERVICES=$(echo "${INPUT_SERVICES}" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$"; ""))')
+            fi
+          else
+            # Deploy all services for automated triggers
+            SERVICES='["api-gateway","order-service","notification-service","user-service","inventory-service"]'
+          fi
+
+          echo "services=${SERVICES}" >> $GITHUB_OUTPUT
+          echo "::notice title=Services::Deploying services: ${SERVICES}"
+
+      - name: Set deployment strategy
+        id: set-strategy
+        run: |
+          ENV="${{ steps.set-env.outputs.environment }}"
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            STRATEGY="${{ github.event.inputs.deployment_strategy }}"
+            CANARY_PCT="${{ github.event.inputs.canary_percentage }}"
+          else
+            # Default strategies per environment
+            case "${ENV}" in
+              dev)
+                STRATEGY="rolling"
+                CANARY_PCT="0"
+                ;;
+              staging)
+                STRATEGY="rolling"
+                CANARY_PCT="0"
+                ;;
+              prod)
+                STRATEGY="canary"
+                CANARY_PCT="10"
+                ;;
+            esac
+          fi
+
+          echo "strategy=${STRATEGY}" >> $GITHUB_OUTPUT
+          echo "canary_percentage=${CANARY_PCT}" >> $GITHUB_OUTPUT
+          echo "::notice title=Deployment Strategy::Using ${STRATEGY} strategy"
+
+      - name: Set deployment options
+        id: set-options
+        run: |
+          SKIP_TESTS="${{ github.event.inputs.skip_tests || 'false' }}"
+          DRY_RUN="${{ github.event.inputs.dry_run || 'false' }}"
+
+          echo "skip_tests=${SKIP_TESTS}" >> $GITHUB_OUTPUT
+          echo "dry_run=${DRY_RUN}" >> $GITHUB_OUTPUT
+
+      - name: Generate deployment metadata
+        id: metadata
+        run: |
+          DEPLOYMENT_ID="deploy-$(date +%Y%m%d%H%M%S)-${GITHUB_RUN_NUMBER}"
+          TRIGGERED_BY="${{ github.actor }}"
+          COMMIT_SHA="${{ github.sha }}"
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+
+          echo "deployment_id=${DEPLOYMENT_ID}" >> $GITHUB_OUTPUT
+          echo "triggered_by=${TRIGGERED_BY}" >> $GITHUB_OUTPUT
+          echo "commit_sha=${COMMIT_SHA}" >> $GITHUB_OUTPUT
+          echo "short_sha=${SHORT_SHA}" >> $GITHUB_OUTPUT
+
+          # Create deployment annotation
+          cat << EOF >> $GITHUB_STEP_SUMMARY
+          ## Deployment Metadata
+          | Property | Value |
+          |----------|-------|
+          | Deployment ID | \`${DEPLOYMENT_ID}\` |
+          | Environment | ${{ steps.set-env.outputs.environment }} |
+          | Image Tag | ${{ steps.set-tag.outputs.image_tag }} |
+          | Strategy | ${{ steps.set-strategy.outputs.strategy }} |
+          | Triggered By | ${TRIGGERED_BY} |
+          | Commit | ${SHORT_SHA} |
+          | Timestamp | $(date -u +"%Y-%m-%dT%H:%M:%SZ") |
+          EOF
+
+  # ===========================================================================
+  # Job 2: Build and Push - Multi-platform image build with signing
+  # ===========================================================================
+  build-and-push:
+    name: Build ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJson(needs.prepare.outputs.services) }}
+        platform:
+          - linux/amd64
+          - linux/arm64
+
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+      security-events: write
+
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64,amd64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: |
+            image=moby/buildkit:master
+            network=host
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: GitHubActionsCD
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: 'v2.2.2'
+
+      - name: Install Syft for SBOM generation
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Extract metadata for Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY_PREFIX }}/${{ matrix.service }}
+          tags: |
+            type=sha,prefix=${{ needs.prepare.outputs.environment }}-
+            type=raw,value=${{ needs.prepare.outputs.image_tag }}
+            type=raw,value=${{ needs.prepare.outputs.environment }}-latest
+            type=raw,value=${{ needs.prepare.outputs.environment }}-${{ needs.prepare.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.service }}
+            org.opencontainers.image.description=GitOps Platform - ${{ matrix.service }}
+            org.opencontainers.image.vendor=GitOps Platform
+            deployment.environment=${{ needs.prepare.outputs.environment }}
+            deployment.id=${{ needs.prepare.outputs.deployment_id }}
+            deployment.strategy=${{ needs.prepare.outputs.deployment_strategy }}
+
+      - name: Build and push Docker image
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: ./services/${{ matrix.service }}
+          file: ./services/${{ matrix.service }}/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ matrix.platform }}
+          build-args: |
+            BUILD_DATE=${{ github.event.repository.updated_at }}
+            GIT_COMMIT=${{ needs.prepare.outputs.commit_sha }}
+            VERSION=${{ needs.prepare.outputs.image_tag }}
+            ENVIRONMENT=${{ needs.prepare.outputs.environment }}
+          provenance: true
+          sbom: true
+
+      - name: Sign container image with Cosign
+        env:
+          COSIGN_EXPERIMENTAL: "true"
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY_PREFIX }}/${{ matrix.service }}@${{ steps.build.outputs.digest }}"
+
+          # Sign with keyless (OIDC) signing
+          cosign sign \
+            --yes \
+            --rekor-url=https://rekor.sigstore.dev \
+            --oidc-issuer=https://token.actions.githubusercontent.com \
+            -a "repo=${{ github.repository }}" \
+            -a "workflow=${{ github.workflow }}" \
+            -a "ref=${{ github.ref }}" \
+            -a "sha=${{ needs.prepare.outputs.commit_sha }}" \
+            -a "environment=${{ needs.prepare.outputs.environment }}" \
+            -a "deployment_id=${{ needs.prepare.outputs.deployment_id }}" \
+            "${IMAGE}"
+
+          echo "::notice title=Image Signed::Successfully signed ${{ matrix.service }} image"
+
+      - name: Generate and attach SBOM attestation
+        env:
+          COSIGN_EXPERIMENTAL: "true"
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY_PREFIX }}/${{ matrix.service }}@${{ steps.build.outputs.digest }}"
+
+          # Generate SBOM using Syft
+          syft "${IMAGE}" -o spdx-json > sbom-${{ matrix.service }}.spdx.json
+
+          # Attach SBOM as attestation using Cosign
+          cosign attest \
+            --yes \
+            --predicate sbom-${{ matrix.service }}.spdx.json \
+            --type spdxjson \
+            --rekor-url=https://rekor.sigstore.dev \
+            --oidc-issuer=https://token.actions.githubusercontent.com \
+            "${IMAGE}"
+
+          echo "::notice title=SBOM Attached::Successfully attached SBOM attestation to ${{ matrix.service }}"
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}-${{ needs.prepare.outputs.short_sha }}
+          path: sbom-${{ matrix.service }}.spdx.json
+          retention-days: 90
+
+      - name: Verify image signature
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY_PREFIX }}/${{ matrix.service }}@${{ steps.build.outputs.digest }}"
+
+          cosign verify \
+            --rekor-url=https://rekor.sigstore.dev \
+            --certificate-identity-regexp="https://github.com/${{ github.repository }}/*" \
+            --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+            "${IMAGE}"
+
+          echo "::notice title=Signature Verified::Successfully verified signature for ${{ matrix.service }}"
+
+  # ===========================================================================
+  # Job 3: Update Manifests - Update Kustomize overlays in GitOps repo
+  # ===========================================================================
+  update-manifests:
+    name: Update Kubernetes Manifests
+    runs-on: ubuntu-latest
+    needs: [prepare, build-and-push]
+    if: needs.prepare.outputs.dry_run != 'true'
+
+    permissions:
+      contents: write
+
+    outputs:
+      manifest_commit: ${{ steps.commit.outputs.commit_sha }}
+
+    steps:
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITOPS_PAT }}
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "GitHub Actions CD"
+          git config user.email "cd-pipeline@github.com"
+
+      - name: Install Kustomize
+        uses: imranismail/setup-kustomize@v2
+        with:
+          kustomize-version: "5.3.0"
+
+      - name: Update image tags in Kustomize overlays
+        id: update-images
+        run: |
+          ENV="${{ needs.prepare.outputs.environment }}"
+          TAG="${{ needs.prepare.outputs.image_tag }}"
+          SERVICES='${{ needs.prepare.outputs.services }}'
+
+          OVERLAY_PATH="${{ env.KUBERNETES_PATH }}/${ENV}"
+
+          echo "Updating manifests in ${OVERLAY_PATH}"
+          cd "${OVERLAY_PATH}"
+
+          # Update each service image
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY_PREFIX }}/${SERVICE}"
+            NEW_TAG="${ENV}-${{ needs.prepare.outputs.short_sha }}"
+
+            echo "Setting image for ${SERVICE}: ${IMAGE}:${NEW_TAG}"
+
+            kustomize edit set image "${SERVICE}=${IMAGE}:${NEW_TAG}"
+          done
+
+          # Show changes
+          echo "Updated kustomization.yaml:"
+          cat kustomization.yaml
+
+      - name: Add deployment annotations
+        run: |
+          ENV="${{ needs.prepare.outputs.environment }}"
+          OVERLAY_PATH="${{ env.KUBERNETES_PATH }}/${ENV}"
+
+          cd "${OVERLAY_PATH}"
+
+          # Add deployment tracking annotations using kustomize
+          cat >> kustomization.yaml << EOF
+
+          # Deployment tracking annotations (auto-generated)
+          commonAnnotations:
+            deployment.kubernetes.io/revision: "${{ needs.prepare.outputs.deployment_id }}"
+            deployment.kubernetes.io/triggered-by: "${{ needs.prepare.outputs.triggered_by }}"
+            deployment.kubernetes.io/strategy: "${{ needs.prepare.outputs.deployment_strategy }}"
+            deployment.kubernetes.io/commit: "${{ needs.prepare.outputs.commit_sha }}"
+            deployment.kubernetes.io/timestamp: "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          EOF
+
+      - name: Validate Kustomize build
+        run: |
+          ENV="${{ needs.prepare.outputs.environment }}"
+          OVERLAY_PATH="${{ env.KUBERNETES_PATH }}/${ENV}"
+
+          echo "Validating Kustomize build..."
+          kustomize build "${OVERLAY_PATH}" > /dev/null
+
+          echo "Kustomize build validation successful"
+
+      - name: Commit and push manifest changes
+        id: commit
+        run: |
+          ENV="${{ needs.prepare.outputs.environment }}"
+          STRATEGY="${{ needs.prepare.outputs.deployment_strategy }}"
+          TAG="${{ needs.prepare.outputs.short_sha }}"
+          SERVICES='${{ needs.prepare.outputs.services }}'
+
+          # Generate service list for commit message
+          SERVICE_LIST=$(echo "${SERVICES}" | jq -r 'join(", ")')
+
+          # Create conventional commit message
+          COMMIT_MSG="deploy(${ENV}): update images to ${TAG}
+
+          Services: ${SERVICE_LIST}
+          Strategy: ${STRATEGY}
+          Deployment ID: ${{ needs.prepare.outputs.deployment_id }}
+          Triggered by: ${{ needs.prepare.outputs.triggered_by }}
+
+          Co-authored-by: GitHub Actions <actions@github.com>"
+
+          git add -A
+          git commit -m "${COMMIT_MSG}" || echo "No changes to commit"
+
+          # Push changes
+          git push origin ${{ github.ref_name }}
+
+          # Get commit SHA
+          COMMIT_SHA=$(git rev-parse HEAD)
+          echo "commit_sha=${COMMIT_SHA}" >> $GITHUB_OUTPUT
+
+          echo "::notice title=Manifest Updated::Committed manifest changes: ${COMMIT_SHA}"
+
+  # ===========================================================================
+  # Job 4: Sync ArgoCD - Trigger and monitor ArgoCD sync
+  # ===========================================================================
+  sync-argocd:
+    name: Sync ArgoCD Applications
+    runs-on: ubuntu-latest
+    needs: [prepare, update-manifests]
+    if: needs.prepare.outputs.dry_run != 'true'
+
+    outputs:
+      sync_status: ${{ steps.sync.outputs.status }}
+      health_status: ${{ steps.health.outputs.status }}
+
+    steps:
+      - name: Install ArgoCD CLI
+        run: |
+          curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x argocd
+          sudo mv argocd /usr/local/bin/
+
+      - name: Login to ArgoCD
+        env:
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+        run: |
+          argocd login ${{ env.ARGOCD_SERVER }} \
+            --auth-token "${ARGOCD_AUTH_TOKEN}" \
+            --grpc-web \
+            --insecure
+
+      - name: Sync ArgoCD applications
+        id: sync
+        env:
+          SERVICES: ${{ needs.prepare.outputs.services }}
+          ENV: ${{ needs.prepare.outputs.environment }}
+          STRATEGY: ${{ needs.prepare.outputs.deployment_strategy }}
+        run: |
+          SYNC_STATUS="success"
+          FAILED_APPS=""
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            APP_NAME="${SERVICE}-${ENV}"
+            echo "Syncing application: ${APP_NAME}"
+
+            # Set sync options based on strategy
+            SYNC_OPTIONS="--prune"
+
+            if [[ "${STRATEGY}" == "canary" ]]; then
+              SYNC_OPTIONS="${SYNC_OPTIONS} --preview"
+            fi
+
+            # Attempt sync with retry
+            RETRY_COUNT=0
+            MAX_RETRIES=3
+            SYNC_SUCCESS=false
+
+            while [[ ${RETRY_COUNT} -lt ${MAX_RETRIES} && "${SYNC_SUCCESS}" == "false" ]]; do
+              echo "Sync attempt $((RETRY_COUNT + 1)) for ${APP_NAME}..."
+
+              if argocd app sync "${APP_NAME}" \
+                ${SYNC_OPTIONS} \
+                --timeout ${{ env.SYNC_TIMEOUT }} \
+                --retry-limit 5 \
+                --retry-backoff-duration 10s \
+                --retry-backoff-max-duration 3m \
+                --revision "${{ needs.update-manifests.outputs.manifest_commit }}" 2>&1; then
+                SYNC_SUCCESS=true
+                echo "::notice title=Sync Success::Successfully synced ${APP_NAME}"
+              else
+                RETRY_COUNT=$((RETRY_COUNT + 1))
+                if [[ ${RETRY_COUNT} -lt ${MAX_RETRIES} ]]; then
+                  echo "Sync failed, retrying in 30 seconds..."
+                  sleep 30
+                fi
+              fi
+            done
+
+            if [[ "${SYNC_SUCCESS}" == "false" ]]; then
+              SYNC_STATUS="failed"
+              FAILED_APPS="${FAILED_APPS} ${APP_NAME}"
+              echo "::error title=Sync Failed::Failed to sync ${APP_NAME} after ${MAX_RETRIES} attempts"
+            fi
+          done
+
+          echo "status=${SYNC_STATUS}" >> $GITHUB_OUTPUT
+          echo "failed_apps=${FAILED_APPS}" >> $GITHUB_OUTPUT
+
+          if [[ "${SYNC_STATUS}" == "failed" ]]; then
+            echo "::error::Sync failed for applications:${FAILED_APPS}"
+            exit 1
+          fi
+
+      - name: Wait for health status
+        id: health
+        env:
+          SERVICES: ${{ needs.prepare.outputs.services }}
+          ENV: ${{ needs.prepare.outputs.environment }}
+        run: |
+          HEALTH_STATUS="healthy"
+          UNHEALTHY_APPS=""
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            APP_NAME="${SERVICE}-${ENV}"
+            echo "Waiting for ${APP_NAME} to become healthy..."
+
+            # Wait for health with timeout
+            TIMEOUT=${{ env.HEALTH_TIMEOUT }}
+            ELAPSED=0
+            INTERVAL=10
+
+            while [[ ${ELAPSED} -lt ${TIMEOUT} ]]; do
+              STATUS=$(argocd app get "${APP_NAME}" -o json | jq -r '.status.health.status')
+
+              if [[ "${STATUS}" == "Healthy" ]]; then
+                echo "::notice title=Health Check::${APP_NAME} is healthy"
+                break
+              elif [[ "${STATUS}" == "Degraded" || "${STATUS}" == "Missing" ]]; then
+                HEALTH_STATUS="unhealthy"
+                UNHEALTHY_APPS="${UNHEALTHY_APPS} ${APP_NAME}"
+                echo "::error title=Health Check Failed::${APP_NAME} is ${STATUS}"
+                break
+              fi
+
+              echo "Current status: ${STATUS}. Waiting..."
+              sleep ${INTERVAL}
+              ELAPSED=$((ELAPSED + INTERVAL))
+            done
+
+            if [[ ${ELAPSED} -ge ${TIMEOUT} ]]; then
+              HEALTH_STATUS="timeout"
+              UNHEALTHY_APPS="${UNHEALTHY_APPS} ${APP_NAME}"
+              echo "::error title=Health Check Timeout::${APP_NAME} did not become healthy within ${TIMEOUT}s"
+            fi
+          done
+
+          echo "status=${HEALTH_STATUS}" >> $GITHUB_OUTPUT
+          echo "unhealthy_apps=${UNHEALTHY_APPS}" >> $GITHUB_OUTPUT
+
+          if [[ "${HEALTH_STATUS}" != "healthy" ]]; then
+            exit 1
+          fi
+
+      - name: Get sync status and logs
+        if: always()
+        env:
+          SERVICES: ${{ needs.prepare.outputs.services }}
+          ENV: ${{ needs.prepare.outputs.environment }}
+        run: |
+          echo "## ArgoCD Sync Status Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            APP_NAME="${SERVICE}-${ENV}"
+
+            echo "### ${APP_NAME}" >> $GITHUB_STEP_SUMMARY
+
+            # Get app status
+            APP_STATUS=$(argocd app get "${APP_NAME}" -o json)
+
+            SYNC_STATUS=$(echo "${APP_STATUS}" | jq -r '.status.sync.status')
+            HEALTH_STATUS=$(echo "${APP_STATUS}" | jq -r '.status.health.status')
+            REVISION=$(echo "${APP_STATUS}" | jq -r '.status.sync.revision')
+
+            echo "| Property | Value |" >> $GITHUB_STEP_SUMMARY
+            echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
+            echo "| Sync Status | ${SYNC_STATUS} |" >> $GITHUB_STEP_SUMMARY
+            echo "| Health Status | ${HEALTH_STATUS} |" >> $GITHUB_STEP_SUMMARY
+            echo "| Revision | ${REVISION:0:7} |" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+
+            # Get recent events
+            echo "<details><summary>Recent Events</summary>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            argocd app get "${APP_NAME}" --show-operation 2>/dev/null || true
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            echo "</details>" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+          done
+
+  # ===========================================================================
+  # Job 5: Verify Deployment - Run smoke tests and health checks
+  # ===========================================================================
+  verify-deployment:
+    name: Verify Deployment
+    runs-on: ubuntu-latest
+    needs: [prepare, sync-argocd]
+    if: needs.prepare.outputs.skip_tests != 'true' && needs.prepare.outputs.dry_run != 'true'
+
+    outputs:
+      verification_status: ${{ steps.summary.outputs.status }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: GitHubActionsVerify
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Setup kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ secrets.EKS_CLUSTER_NAME }} \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Check pod health
+        id: pod-health
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+          POD_STATUS="healthy"
+          UNHEALTHY_PODS=""
+
+          echo "Checking pod health in namespace: ${NAMESPACE}"
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            echo "Checking pods for ${SERVICE}..."
+
+            # Get pod status
+            PODS=$(kubectl get pods -n "${NAMESPACE}" \
+              -l "app.kubernetes.io/name=${SERVICE}" \
+              -o jsonpath='{.items[*].metadata.name}')
+
+            if [[ -z "${PODS}" ]]; then
+              echo "::warning title=No Pods::No pods found for ${SERVICE}"
+              continue
+            fi
+
+            for POD in ${PODS}; do
+              # Check pod phase
+              PHASE=$(kubectl get pod "${POD}" -n "${NAMESPACE}" \
+                -o jsonpath='{.status.phase}')
+
+              # Check container ready status
+              READY=$(kubectl get pod "${POD}" -n "${NAMESPACE}" \
+                -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')
+
+              if [[ "${PHASE}" != "Running" || "${READY}" != "True" ]]; then
+                POD_STATUS="unhealthy"
+                UNHEALTHY_PODS="${UNHEALTHY_PODS} ${POD}"
+                echo "::error title=Unhealthy Pod::${POD} is not healthy (Phase: ${PHASE}, Ready: ${READY})"
+
+                # Get pod events for debugging
+                echo "Pod events:"
+                kubectl describe pod "${POD}" -n "${NAMESPACE}" | grep -A 20 "Events:"
+              else
+                echo "::notice title=Healthy Pod::${POD} is healthy"
+              fi
+            done
+          done
+
+          echo "status=${POD_STATUS}" >> $GITHUB_OUTPUT
+          echo "unhealthy_pods=${UNHEALTHY_PODS}" >> $GITHUB_OUTPUT
+
+      - name: Run smoke tests
+        id: smoke-tests
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+          TEST_STATUS="passed"
+          FAILED_TESTS=""
+
+          # Get service endpoints
+          case "${ENV}" in
+            dev)
+              BASE_URL="https://dev.gitops-platform.example.com"
+              ;;
+            staging)
+              BASE_URL="https://staging.gitops-platform.example.com"
+              ;;
+            prod)
+              BASE_URL="https://gitops-platform.example.com"
+              ;;
+          esac
+
+          echo "Running smoke tests against ${BASE_URL}"
+
+          # Health endpoint checks
+          ENDPOINTS=(
+            "/api/health"
+            "/api/ready"
+            "/api/orders/health"
+            "/api/notifications/health"
+          )
+
+          for ENDPOINT in "${ENDPOINTS[@]}"; do
+            URL="${BASE_URL}${ENDPOINT}"
+            echo "Testing endpoint: ${URL}"
+
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              --connect-timeout 10 \
+              --max-time 30 \
+              "${URL}" || echo "000")
+
+            if [[ "${HTTP_CODE}" -ge 200 && "${HTTP_CODE}" -lt 300 ]]; then
+              echo "::notice title=Smoke Test Passed::${ENDPOINT} returned ${HTTP_CODE}"
+            else
+              TEST_STATUS="failed"
+              FAILED_TESTS="${FAILED_TESTS} ${ENDPOINT}"
+              echo "::error title=Smoke Test Failed::${ENDPOINT} returned ${HTTP_CODE}"
+            fi
+          done
+
+          echo "status=${TEST_STATUS}" >> $GITHUB_OUTPUT
+          echo "failed_tests=${FAILED_TESTS}" >> $GITHUB_OUTPUT
+
+      - name: Run integration test subset
+        id: integration-tests
+        if: needs.prepare.outputs.environment != 'prod'
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+        run: |
+          echo "Running integration test subset for ${ENV}..."
+
+          # Run quick integration tests
+          if [[ -f "tests/integration/smoke.sh" ]]; then
+            bash tests/integration/smoke.sh "${ENV}" || {
+              echo "::error title=Integration Tests Failed::Integration test subset failed"
+              echo "status=failed" >> $GITHUB_OUTPUT
+              exit 1
+            }
+          fi
+
+          echo "status=passed" >> $GITHUB_OUTPUT
+
+      - name: Verify endpoints responding
+        id: endpoint-verify
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+          VERIFY_STATUS="success"
+
+          echo "Verifying service endpoints..."
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            # Get service port
+            PORT=$(kubectl get svc "${SERVICE}" -n "${NAMESPACE}" \
+              -o jsonpath='{.spec.ports[0].port}' 2>/dev/null || echo "")
+
+            if [[ -z "${PORT}" ]]; then
+              echo "::warning::Could not find service ${SERVICE}"
+              continue
+            fi
+
+            # Port-forward and test
+            kubectl port-forward "svc/${SERVICE}" "8080:${PORT}" \
+              -n "${NAMESPACE}" &
+            PF_PID=$!
+            sleep 5
+
+            # Test health endpoint
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              --connect-timeout 5 \
+              --max-time 10 \
+              "http://localhost:8080/health" || echo "000")
+
+            kill ${PF_PID} 2>/dev/null || true
+
+            if [[ "${HTTP_CODE}" -ge 200 && "${HTTP_CODE}" -lt 300 ]]; then
+              echo "::notice title=Endpoint Verified::${SERVICE} health endpoint is responding"
+            else
+              VERIFY_STATUS="failed"
+              echo "::error title=Endpoint Failed::${SERVICE} health endpoint returned ${HTTP_CODE}"
+            fi
+          done
+
+          echo "status=${VERIFY_STATUS}" >> $GITHUB_OUTPUT
+
+      - name: Generate verification summary
+        id: summary
+        if: always()
+        run: |
+          POD_STATUS="${{ steps.pod-health.outputs.status }}"
+          SMOKE_STATUS="${{ steps.smoke-tests.outputs.status }}"
+          ENDPOINT_STATUS="${{ steps.endpoint-verify.outputs.status }}"
+
+          if [[ "${POD_STATUS}" == "healthy" && \
+                "${SMOKE_STATUS}" == "passed" && \
+                "${ENDPOINT_STATUS}" == "success" ]]; then
+            OVERALL_STATUS="success"
+          else
+            OVERALL_STATUS="failed"
+          fi
+
+          echo "status=${OVERALL_STATUS}" >> $GITHUB_OUTPUT
+
+          # Generate summary
+          cat << EOF >> $GITHUB_STEP_SUMMARY
+          ## Deployment Verification Results
+
+          | Check | Status |
+          |-------|--------|
+          | Pod Health | ${POD_STATUS} |
+          | Smoke Tests | ${SMOKE_STATUS} |
+          | Endpoint Verification | ${ENDPOINT_STATUS} |
+          | **Overall** | **${OVERALL_STATUS}** |
+
+          ### Environment Details
+          - Environment: ${{ needs.prepare.outputs.environment }}
+          - Deployment ID: ${{ needs.prepare.outputs.deployment_id }}
+          - Image Tag: ${{ needs.prepare.outputs.image_tag }}
+          EOF
+
+          if [[ "${OVERALL_STATUS}" == "failed" ]]; then
+            exit 1
+          fi
+
+  # ===========================================================================
+  # Job 6: Promote - Manual approval for production deployment
+  # ===========================================================================
+  promote:
+    name: Promote to Production
+    runs-on: ubuntu-latest
+    needs: [prepare, verify-deployment]
+    if: |
+      always() &&
+      needs.verify-deployment.result == 'success' &&
+      needs.prepare.outputs.environment == 'staging' &&
+      needs.prepare.outputs.is_release == 'true'
+
+    environment:
+      name: production
+      url: https://gitops-platform.example.com
+
+    permissions:
+      contents: write
+      deployments: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITOPS_PAT }}
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "GitHub Actions CD"
+          git config user.email "cd-pipeline@github.com"
+
+      - name: Install Kustomize
+        uses: imranismail/setup-kustomize@v2
+        with:
+          kustomize-version: "5.3.0"
+
+      - name: Update production manifests
+        run: |
+          TAG="${{ needs.prepare.outputs.release_version }}"
+          SERVICES='${{ needs.prepare.outputs.services }}'
+          OVERLAY_PATH="${{ env.KUBERNETES_PATH }}/prod"
+
+          echo "Updating production manifests to version ${TAG}"
+          cd "${OVERLAY_PATH}"
+
+          # Update each service image
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY_PREFIX }}/${SERVICE}"
+
+            echo "Setting production image for ${SERVICE}: ${IMAGE}:${TAG}"
+            kustomize edit set image "${SERVICE}=${IMAGE}:${TAG}"
+          done
+
+          # Add production-specific annotations
+          cat >> kustomization.yaml << EOF
+
+          # Production deployment annotations (auto-generated)
+          commonAnnotations:
+            deployment.kubernetes.io/release: "${TAG}"
+            deployment.kubernetes.io/promoted-from: "staging"
+            deployment.kubernetes.io/promoted-by: "${{ github.actor }}"
+            deployment.kubernetes.io/promoted-at: "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          EOF
+
+      - name: Commit production manifest changes
+        run: |
+          TAG="${{ needs.prepare.outputs.release_version }}"
+
+          git add -A
+          git commit -m "deploy(prod): promote ${TAG} to production
+
+          Promoted from staging after successful verification.
+          Release: ${TAG}
+          Deployment ID: ${{ needs.prepare.outputs.deployment_id }}
+          Promoted by: ${{ github.actor }}
+
+          Co-authored-by: GitHub Actions <actions@github.com>"
+
+          git push origin ${{ github.ref_name }}
+
+      - name: Create GitHub release
+        if: needs.prepare.outputs.is_release == 'true'
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_version }}
+          name: Release ${{ needs.prepare.outputs.release_version }}
+          body: |
+            ## Release ${{ needs.prepare.outputs.release_version }}
+
+            ### Deployment Information
+            - **Deployment ID**: ${{ needs.prepare.outputs.deployment_id }}
+            - **Deployed to Production**: $(date -u +"%Y-%m-%d %H:%M:%S UTC")
+            - **Promoted by**: ${{ github.actor }}
+
+            ### Services Deployed
+            ${{ needs.prepare.outputs.services }}
+
+            ### Deployment Strategy
+            - Strategy: ${{ needs.prepare.outputs.deployment_strategy }}
+            - Canary Percentage: ${{ needs.prepare.outputs.canary_percentage }}%
+
+            ### Verification
+            - Staging verification: Passed
+            - Production approval: Granted
+
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Send deployment notification
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_CHANNEL_PROD }}
+          payload: |
+            {
+              "text": "Production Deployment Completed",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": ":rocket: Production Deployment Complete",
+                    "emoji": true
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Release:*\n${{ needs.prepare.outputs.release_version }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Deployed by:*\n${{ github.actor }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Deployment ID:*\n${{ needs.prepare.outputs.deployment_id }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Status:*\nSuccessful"
+                    }
+                  ]
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {
+                        "type": "plain_text",
+                        "text": "View Deployment"
+                      },
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    },
+                    {
+                      "type": "button",
+                      "text": {
+                        "type": "plain_text",
+                        "text": "View Release"
+                      },
+                      "url": "${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.release_version }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+
+  # ===========================================================================
+  # Job 7: Rollback - Automatic rollback on deployment failure
+  # ===========================================================================
+  rollback:
+    name: Rollback Deployment
+    runs-on: ubuntu-latest
+    needs: [prepare, verify-deployment, sync-argocd]
+    if: |
+      always() &&
+      (needs.verify-deployment.result == 'failure' || needs.sync-argocd.result == 'failure') &&
+      needs.prepare.outputs.dry_run != 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITOPS_PAT }}
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "GitHub Actions CD"
+          git config user.email "cd-pipeline@github.com"
+
+      - name: Install ArgoCD CLI
+        run: |
+          curl -sSL -o argocd https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x argocd
+          sudo mv argocd /usr/local/bin/
+
+      - name: Login to ArgoCD
+        env:
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+        run: |
+          argocd login ${{ env.ARGOCD_SERVER }} \
+            --auth-token "${ARGOCD_AUTH_TOKEN}" \
+            --grpc-web \
+            --insecure
+
+      - name: Revert manifest changes
+        id: revert
+        run: |
+          ENV="${{ needs.prepare.outputs.environment }}"
+
+          echo "Reverting to previous manifest version..."
+
+          # Get the commit before the deployment
+          PREVIOUS_COMMIT=$(git log --oneline -2 | tail -1 | awk '{print $1}')
+
+          echo "Reverting to commit: ${PREVIOUS_COMMIT}"
+
+          # Revert the manifest changes
+          git revert HEAD --no-commit || git checkout HEAD~1 -- kubernetes/overlays/${ENV}/
+
+          git add -A
+          git commit -m "revert(${ENV}): rollback deployment ${{ needs.prepare.outputs.deployment_id }}
+
+          Automatic rollback triggered due to deployment failure.
+          Reverted to commit: ${PREVIOUS_COMMIT}
+          Original deployment ID: ${{ needs.prepare.outputs.deployment_id }}
+
+          Co-authored-by: GitHub Actions <actions@github.com>"
+
+          git push origin ${{ github.ref_name }}
+
+          echo "revert_commit=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Sync previous version
+        env:
+          SERVICES: ${{ needs.prepare.outputs.services }}
+          ENV: ${{ needs.prepare.outputs.environment }}
+        run: |
+          echo "Syncing ArgoCD applications to previous version..."
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            APP_NAME="${SERVICE}-${ENV}"
+
+            echo "Rolling back ${APP_NAME}..."
+
+            # Rollback to previous version
+            argocd app rollback "${APP_NAME}" 0 \
+              --timeout ${{ env.SYNC_TIMEOUT }} || {
+              echo "::warning::Rollback command failed for ${APP_NAME}, attempting sync with reverted manifests"
+
+              argocd app sync "${APP_NAME}" \
+                --prune \
+                --revision "${{ steps.revert.outputs.revert_commit }}" \
+                --timeout ${{ env.SYNC_TIMEOUT }}
+            }
+          done
+
+      - name: Wait for rollback health
+        env:
+          SERVICES: ${{ needs.prepare.outputs.services }}
+          ENV: ${{ needs.prepare.outputs.environment }}
+        run: |
+          echo "Waiting for rollback to complete..."
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            APP_NAME="${SERVICE}-${ENV}"
+
+            argocd app wait "${APP_NAME}" \
+              --health \
+              --timeout ${{ env.HEALTH_TIMEOUT }} || {
+              echo "::error title=Rollback Health Check Failed::${APP_NAME} is not healthy after rollback"
+            }
+          done
+
+      - name: Alert on-call team
+        uses: slackapi/slack-github-action@v1
+        with:
+          channel-id: ${{ secrets.SLACK_CHANNEL_ONCALL }}
+          payload: |
+            {
+              "text": "ALERT: Deployment Rollback Triggered",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": ":warning: Deployment Rollback Alert",
+                    "emoji": true
+                  }
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Automatic rollback was triggered due to deployment failure.*"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Environment:*\n${{ needs.prepare.outputs.environment }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Deployment ID:*\n${{ needs.prepare.outputs.deployment_id }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Failed Image Tag:*\n${{ needs.prepare.outputs.image_tag }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Triggered by:*\n${{ needs.prepare.outputs.triggered_by }}"
+                    }
+                  ]
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Failure Reason:*\nVerification failed - check deployment logs for details"
+                  }
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {
+                        "type": "plain_text",
+                        "text": "View Failed Run"
+                      },
+                      "style": "danger",
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    },
+                    {
+                      "type": "button",
+                      "text": {
+                        "type": "plain_text",
+                        "text": "View ArgoCD"
+                      },
+                      "url": "https://${{ env.ARGOCD_SERVER }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+
+      - name: Create rollback issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `[ROLLBACK] Deployment ${{ needs.prepare.outputs.deployment_id }} failed`,
+              body: `## Automatic Rollback Triggered
+
+            ### Deployment Details
+            - **Environment**: ${{ needs.prepare.outputs.environment }}
+            - **Deployment ID**: ${{ needs.prepare.outputs.deployment_id }}
+            - **Image Tag**: ${{ needs.prepare.outputs.image_tag }}
+            - **Triggered by**: ${{ needs.prepare.outputs.triggered_by }}
+            - **Timestamp**: ${new Date().toISOString()}
+
+            ### Failure Information
+            - **Workflow Run**: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            - **Commit**: ${{ needs.prepare.outputs.commit_sha }}
+
+            ### Actions Taken
+            1. Manifest changes reverted
+            2. ArgoCD applications rolled back to previous version
+            3. On-call team alerted
+
+            ### Next Steps
+            - [ ] Investigate root cause
+            - [ ] Fix issues in code/configuration
+            - [ ] Re-deploy with fixes
+
+            /cc @oncall-team
+            `,
+              labels: ['rollback', 'deployment-failure', 'urgent']
+            });
+
+            console.log(`Created rollback issue: ${issue.data.html_url}`);
+
+  # ===========================================================================
+  # Canary Deployment Support
+  # ===========================================================================
+  canary-analysis:
+    name: Canary Analysis
+    runs-on: ubuntu-latest
+    needs: [prepare, sync-argocd]
+    if: |
+      needs.prepare.outputs.deployment_strategy == 'canary' &&
+      needs.prepare.outputs.dry_run != 'true'
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: GitHubActionsCanary
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ secrets.EKS_CLUSTER_NAME }} \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Run canary analysis
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          CANARY_PCT: ${{ needs.prepare.outputs.canary_percentage }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+          ANALYSIS_DURATION=300  # 5 minutes
+          CHECK_INTERVAL=30
+
+          echo "Starting canary analysis with ${CANARY_PCT}% traffic..."
+
+          # Monitor metrics during canary phase
+          START_TIME=$(date +%s)
+          END_TIME=$((START_TIME + ANALYSIS_DURATION))
+
+          while [[ $(date +%s) -lt ${END_TIME} ]]; do
+            echo "Checking canary metrics..."
+
+            for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+              # Get error rate from Prometheus
+              ERROR_RATE=$(curl -s "http://prometheus.observability:9090/api/v1/query" \
+                --data-urlencode "query=rate(http_requests_total{service=\"${SERVICE}\",status=~\"5..\"}[1m])" \
+                | jq -r '.data.result[0].value[1] // "0"')
+
+              # Get latency p99
+              LATENCY_P99=$(curl -s "http://prometheus.observability:9090/api/v1/query" \
+                --data-urlencode "query=histogram_quantile(0.99, rate(http_request_duration_seconds_bucket{service=\"${SERVICE}\"}[1m]))" \
+                | jq -r '.data.result[0].value[1] // "0"')
+
+              echo "  ${SERVICE}: Error Rate=${ERROR_RATE}, P99 Latency=${LATENCY_P99}"
+
+              # Check thresholds
+              if (( $(echo "${ERROR_RATE} > 0.01" | bc -l) )); then
+                echo "::error title=Canary Failed::Error rate too high for ${SERVICE}: ${ERROR_RATE}"
+                exit 1
+              fi
+
+              if (( $(echo "${LATENCY_P99} > 1.0" | bc -l) )); then
+                echo "::error title=Canary Failed::P99 latency too high for ${SERVICE}: ${LATENCY_P99}s"
+                exit 1
+              fi
+            done
+
+            sleep ${CHECK_INTERVAL}
+          done
+
+          echo "Canary analysis passed!"
+
+      - name: Promote canary to full deployment
+        env:
+          SERVICES: ${{ needs.prepare.outputs.services }}
+          ENV: ${{ needs.prepare.outputs.environment }}
+        run: |
+          echo "Promoting canary to full deployment..."
+
+          # This would interact with Istio/Flagger to shift 100% traffic
+          # For now, we update the deployment to scale up the new version
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            kubectl patch deployment "${SERVICE}" \
+              -n "gitops-${ENV}" \
+              -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":"100%","maxUnavailable":"0"}}}}'
+          done
+
+  # ===========================================================================
+  # Blue-Green Deployment Support
+  # ===========================================================================
+  blue-green-switch:
+    name: Blue-Green Switch
+    runs-on: ubuntu-latest
+    needs: [prepare, verify-deployment]
+    if: |
+      needs.prepare.outputs.deployment_strategy == 'blue-green' &&
+      needs.verify-deployment.result == 'success' &&
+      needs.prepare.outputs.dry_run != 'true'
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: GitHubActionsBlueGreen
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ secrets.EKS_CLUSTER_NAME }} \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Switch traffic to green
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+
+          echo "Switching traffic from blue to green..."
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            # Update service selector to point to green deployment
+            kubectl patch svc "${SERVICE}" \
+              -n "${NAMESPACE}" \
+              -p '{"spec":{"selector":{"deployment-color":"green"}}}'
+
+            echo "Switched ${SERVICE} to green deployment"
+          done
+
+      - name: Verify green deployment health
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+
+          # Wait for traffic to stabilize
+          sleep 30
+
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            # Verify endpoints are responding
+            ENDPOINT=$(kubectl get svc "${SERVICE}" -n "${NAMESPACE}" \
+              -o jsonpath='{.spec.clusterIP}')
+            PORT=$(kubectl get svc "${SERVICE}" -n "${NAMESPACE}" \
+              -o jsonpath='{.spec.ports[0].port}')
+
+            kubectl run curl-test --rm -i --restart=Never \
+              --image=curlimages/curl \
+              -- curl -s "http://${ENDPOINT}:${PORT}/health" || {
+              echo "::error title=Blue-Green Switch Failed::${SERVICE} health check failed after switch"
+              exit 1
+            }
+          done
+
+          echo "Blue-green switch completed successfully"
+
+      - name: Scale down blue deployment
+        env:
+          ENV: ${{ needs.prepare.outputs.environment }}
+          SERVICES: ${{ needs.prepare.outputs.services }}
+        run: |
+          NAMESPACE="gitops-${ENV}"
+
+          # Keep blue deployment scaled down but available for quick rollback
+          for SERVICE in $(echo "${SERVICES}" | jq -r '.[]'); do
+            kubectl scale deployment "${SERVICE}-blue" \
+              -n "${NAMESPACE}" \
+              --replicas=1 || true
+
+            echo "Scaled down ${SERVICE}-blue to 1 replica (standby)"
+          done
+
+  # ===========================================================================
+  # Deployment Tracking and Observability
+  # ===========================================================================
+  track-deployment:
+    name: Track Deployment
+    runs-on: ubuntu-latest
+    needs: [prepare, sync-argocd]
+    if: needs.prepare.outputs.dry_run != 'true'
+
+    steps:
+      - name: Send deployment event to Datadog
+        if: env.DATADOG_API_KEY != ''
+        env:
+          DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
+        run: |
+          curl -X POST "https://api.datadoghq.com/api/v1/events" \
+            -H "Content-Type: application/json" \
+            -H "DD-API-KEY: ${DATADOG_API_KEY}" \
+            -d '{
+              "title": "Deployment: ${{ needs.prepare.outputs.environment }}",
+              "text": "Deployment ${{ needs.prepare.outputs.deployment_id }} to ${{ needs.prepare.outputs.environment }}",
+              "priority": "normal",
+              "tags": [
+                "environment:${{ needs.prepare.outputs.environment }}",
+                "deployment_id:${{ needs.prepare.outputs.deployment_id }}",
+                "image_tag:${{ needs.prepare.outputs.image_tag }}",
+                "triggered_by:${{ needs.prepare.outputs.triggered_by }}",
+                "strategy:${{ needs.prepare.outputs.deployment_strategy }}"
+              ],
+              "alert_type": "info",
+              "source_type_name": "github"
+            }'
+
+      - name: Create deployment annotation in Grafana
+        if: env.GRAFANA_API_KEY != ''
+        env:
+          GRAFANA_API_KEY: ${{ secrets.GRAFANA_API_KEY }}
+          GRAFANA_URL: ${{ secrets.GRAFANA_URL }}
+        run: |
+          curl -X POST "${GRAFANA_URL}/api/annotations" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${GRAFANA_API_KEY}" \
+            -d '{
+              "dashboardUID": "deployments",
+              "time": '$(date +%s000)',
+              "tags": [
+                "deployment",
+                "${{ needs.prepare.outputs.environment }}",
+                "${{ needs.prepare.outputs.deployment_id }}"
+              ],
+              "text": "Deployment ${{ needs.prepare.outputs.deployment_id }} to ${{ needs.prepare.outputs.environment }}\nImage: ${{ needs.prepare.outputs.image_tag }}\nStrategy: ${{ needs.prepare.outputs.deployment_strategy }}"
+            }'
+
+      - name: Record deployment in change tracking
+        run: |
+          # Create deployment record for change tracking
+          cat << EOF >> $GITHUB_STEP_SUMMARY
+          ## Deployment Tracking Record
+
+          ### Deployment Information
+          | Field | Value |
+          |-------|-------|
+          | Deployment ID | ${{ needs.prepare.outputs.deployment_id }} |
+          | Environment | ${{ needs.prepare.outputs.environment }} |
+          | Image Tag | ${{ needs.prepare.outputs.image_tag }} |
+          | Commit SHA | ${{ needs.prepare.outputs.commit_sha }} |
+          | Strategy | ${{ needs.prepare.outputs.deployment_strategy }} |
+          | Triggered By | ${{ needs.prepare.outputs.triggered_by }} |
+          | Timestamp | $(date -u +"%Y-%m-%dT%H:%M:%SZ") |
+
+          ### Services Deployed
+          \`\`\`json
+          ${{ needs.prepare.outputs.services }}
+          \`\`\`
+
+          ### Change Tracking
+          - Workflow Run: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          - Commit: [${{ needs.prepare.outputs.short_sha }}](${{ github.server_url }}/${{ github.repository }}/commit/${{ needs.prepare.outputs.commit_sha }})
+          EOF

@@ -1,0 +1,61 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: prod-overlay
+
+namespace: gitops-prod
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - configmaps/config-overrides.yaml
+  - ingress/ingress.yaml
+
+patches:
+  - path: patches/deployment-patches.yaml
+  - path: patches/resource-patches.yaml
+  - path: patches/hpa-patches.yaml
+  - path: patches/pdb-patches.yaml
+  - path: patches/network-policy-patches.yaml
+  - path: patches/service-account-patches.yaml
+
+images:
+  - name: api-gateway
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/api-gateway
+    newTag: prod-v1.0.0
+  - name: order-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/order-service
+    newTag: prod-v1.0.0
+  - name: notification-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/notification-service
+    newTag: prod-v1.0.0
+  - name: user-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/user-service
+    newTag: prod-v1.0.0
+  - name: inventory-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/inventory-service
+    newTag: prod-v1.0.0
+
+commonLabels:
+  environment: prod
+  managed-by: kustomize
+  team: platform
+  criticality: high
+
+commonAnnotations:
+  app.kubernetes.io/version: "v1.0.0"
+  app.kubernetes.io/managed-by: "kustomize"
+  app.kubernetes.io/part-of: "gitops-platform"
+
+configMapGenerator:
+  - name: prod-env-config
+    behavior: create
+    literals:
+      - ENVIRONMENT=prod
+      - LOG_LEVEL=WARN
+      - AWS_REGION=us-east-1
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability:4317
+      - METRICS_ENABLED=true
+      - TRACING_ENABLED=true
+      - TRACING_SAMPLE_RATE=0.1

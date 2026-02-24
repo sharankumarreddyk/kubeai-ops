@@ -1,0 +1,44 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: gitops-platform
+
+commonLabels:
+  app.kubernetes.io/part-of: gitops-platform
+  app.kubernetes.io/managed-by: kustomize
+
+resources:
+  # Namespace
+  - namespace.yaml
+
+  # Service Accounts
+  - serviceaccounts/service-accounts.yaml
+
+  # ConfigMaps
+  - configmaps/api-gateway-config.yaml
+  - configmaps/order-service-config.yaml
+  - configmaps/notification-service-config.yaml
+
+  # Deployments
+  - deployments/api-gateway.yaml
+  - deployments/order-service.yaml
+  - deployments/notification-service.yaml
+
+  # Services
+  - services/api-gateway.yaml
+  - services/order-service.yaml
+  - services/notification-service.yaml
+
+  # Horizontal Pod Autoscalers
+  - hpa/api-gateway-hpa.yaml
+  - hpa/order-service-hpa.yaml
+  - hpa/notification-service-hpa.yaml
+
+  # Pod Disruption Budgets
+  - pdb/api-gateway-pdb.yaml
+  - pdb/order-service-pdb.yaml
+  - pdb/notification-service-pdb.yaml
+
+  # Network Policies
+  - networkpolicies/default-deny.yaml
+  - networkpolicies/allow-services.yaml

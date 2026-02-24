@@ -1,0 +1,193 @@
+# ServiceMonitor for Notification Service
+# Configures Prometheus to scrape metrics from the Notification Service
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: notification-service
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/component: servicemonitor
+    team: notifications
+    release: prometheus
+spec:
+  # Job label for Prometheus
+  jobLabel: notification-service
+
+  # Selector for the service to monitor
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-service
+      app.kubernetes.io/component: api
+
+  # Namespace selector
+  namespaceSelector:
+    matchNames:
+      - default
+      - notification-service
+      - notifications
+      - production
+      - staging
+      - development
+
+  # Endpoint configuration
+  endpoints:
+    # Primary metrics endpoint
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      honorLabels: true
+      honorTimestamps: true
+
+      # Relabel configurations
+      relabelings:
+        # Add cluster label
+        - sourceLabels: []
+          targetLabel: cluster
+          replacement: primary
+
+        # Add environment label from namespace
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: (production|staging|development)
+          replacement: $1
+
+        # Fallback environment
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: '(notification-service|notifications|default)'
+          replacement: 'development'
+
+        # Keep kubernetes metadata labels
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_version]
+          targetLabel: version
+
+        # Add service name label
+        - sourceLabels: [__meta_kubernetes_service_name]
+          targetLabel: service
+
+        # Add pod name label
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        # Add node name label
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+
+        # Add team label
+        - sourceLabels: []
+          targetLabel: team
+          replacement: notifications
+
+      # Metric relabel configurations
+      metricRelabelings:
+        # Drop verbose Go runtime metrics
+        - sourceLabels: [__name__]
+          regex: 'go_gc_.*'
+          action: drop
+
+        - sourceLabels: [__name__]
+          regex: 'go_memstats_.*'
+          action: drop
+
+        # Drop Prometheus internal metrics
+        - sourceLabels: [__name__]
+          regex: 'promhttp_.*'
+          action: drop
+
+        # Add component label
+        - sourceLabels: []
+          targetLabel: component
+          replacement: notification-service
+
+        # Normalize notification IDs in paths
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/notifications/[a-zA-Z0-9-]+'
+          targetLabel: path
+          replacement: '/api/v1/notifications/:id'
+
+        # Normalize user IDs in paths
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/users/[a-zA-Z0-9-]+/notifications'
+          targetLabel: path
+          replacement: '/api/v1/users/:id/notifications'
+
+        # Drop high cardinality labels
+        - sourceLabels: [notification_id]
+          regex: '.+'
+          action: labeldrop
+
+        - sourceLabels: [user_id]
+          regex: '.+'
+          action: labeldrop
+
+        # Keep notification type and channel for analysis
+        - sourceLabels: [notification_type]
+          regex: '(email|sms|push|webhook)'
+          action: keep
+
+        # Rename service-specific metrics
+        - sourceLabels: [__name__]
+          regex: 'notification_service_(.*)'
+          targetLabel: __name__
+          replacement: 'notifications_$1'
+
+    # Message queue consumer metrics (if applicable)
+    - port: mq-metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: protocol
+          replacement: amqp
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+      metricRelabelings:
+        # Keep only message queue metrics
+        - sourceLabels: [__name__]
+          regex: '(mq_.*|rabbitmq_.*|kafka_.*)'
+          action: keep
+
+        # Add component label
+        - sourceLabels: []
+          targetLabel: component
+          replacement: notification-service
+
+        # Add queue type label
+        - sourceLabels: [queue]
+          regex: 'notification_(email|sms|push|webhook)_.*'
+          targetLabel: notification_channel
+          replacement: '$1'
+
+  # Target labels from service
+  targetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+    - app.kubernetes.io/component
+
+  # Pod target labels
+  podTargetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+
+  # Sample limit per scrape
+  sampleLimit: 10000
+
+  # Target limit
+  targetLimit: 100
+
+  # Label limits
+  labelLimit: 50
+  labelNameLengthLimit: 256
+  labelValueLengthLimit: 2048

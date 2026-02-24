@@ -1,0 +1,203 @@
+{
+  "description": "Centralized threshold configuration for load tests",
+  "version": "1.0.0",
+  "environments": {
+    "local": {
+      "description": "Local development environment thresholds",
+      "http_req_duration": {
+        "p95": 1000,
+        "p99": 2000,
+        "avg": 500
+      },
+      "http_req_failed": {
+        "rate": 0.05
+      },
+      "error_rate": {
+        "rate": 0.05
+      }
+    },
+    "dev": {
+      "description": "Development environment thresholds",
+      "http_req_duration": {
+        "p95": 800,
+        "p99": 1500,
+        "avg": 400
+      },
+      "http_req_failed": {
+        "rate": 0.03
+      },
+      "error_rate": {
+        "rate": 0.03
+      }
+    },
+    "staging": {
+      "description": "Staging environment thresholds (production-like)",
+      "http_req_duration": {
+        "p95": 500,
+        "p99": 1000,
+        "avg": 250
+      },
+      "http_req_failed": {
+        "rate": 0.02
+      },
+      "error_rate": {
+        "rate": 0.02
+      }
+    },
+    "prod": {
+      "description": "Production environment thresholds (strict)",
+      "http_req_duration": {
+        "p95": 300,
+        "p99": 500,
+        "avg": 150
+      },
+      "http_req_failed": {
+        "rate": 0.01
+      },
+      "error_rate": {
+        "rate": 0.01
+      }
+    }
+  },
+  "test_types": {
+    "basic_load": {
+      "description": "Standard load test thresholds",
+      "vus": 50,
+      "duration": "5m",
+      "thresholds": {
+        "http_req_duration_p95": 500,
+        "http_req_duration_p99": 1000,
+        "http_req_failed_rate": 0.01,
+        "checks_rate": 0.99
+      }
+    },
+    "stress": {
+      "description": "Stress test thresholds (more lenient)",
+      "max_vus": 500,
+      "thresholds": {
+        "http_req_duration_p95": 2000,
+        "http_req_failed_rate": 0.10,
+        "breaking_point_errors_rate": 0.50
+      }
+    },
+    "soak": {
+      "description": "Soak test thresholds (stability focused)",
+      "vus": 30,
+      "duration": "1h",
+      "thresholds": {
+        "http_req_duration_p95": 500,
+        "http_req_failed_rate": 0.01,
+        "performance_degradation_max": 1.5
+      }
+    },
+    "spike": {
+      "description": "Spike test thresholds",
+      "baseline_vus": 10,
+      "spike_vus": 100,
+      "thresholds": {
+        "http_req_duration_p95": 2000,
+        "spike_phase_errors_rate": 0.20,
+        "recovery_phase_errors_rate": 0.05,
+        "recovery_time_seconds": 120
+      }
+    }
+  },
+  "endpoints": {
+    "orders": {
+      "list": {
+        "path": "/api/v1/orders",
+        "method": "GET",
+        "expected_status": 200,
+        "thresholds": {
+          "p95": 300,
+          "p99": 500
+        }
+      },
+      "get": {
+        "path": "/api/v1/orders/{id}",
+        "method": "GET",
+        "expected_status": 200,
+        "thresholds": {
+          "p95": 200,
+          "p99": 400
+        }
+      },
+      "create": {
+        "path": "/api/v1/orders",
+        "method": "POST",
+        "expected_status": [200, 201],
+        "thresholds": {
+          "p95": 500,
+          "p99": 1000
+        }
+      },
+      "update": {
+        "path": "/api/v1/orders/{id}",
+        "method": "PATCH",
+        "expected_status": [200, 204],
+        "thresholds": {
+          "p95": 400,
+          "p99": 800
+        }
+      },
+      "delete": {
+        "path": "/api/v1/orders/{id}",
+        "method": "DELETE",
+        "expected_status": [200, 204],
+        "thresholds": {
+          "p95": 300,
+          "p99": 600
+        }
+      }
+    },
+    "notifications": {
+      "send": {
+        "path": "/api/v1/notifications",
+        "method": "POST",
+        "expected_status": [200, 201, 202],
+        "thresholds": {
+          "p95": 1000,
+          "p99": 2000
+        }
+      },
+      "status": {
+        "path": "/api/v1/notifications/{id}/status",
+        "method": "GET",
+        "expected_status": 200,
+        "thresholds": {
+          "p95": 200,
+          "p99": 400
+        }
+      }
+    },
+    "health": {
+      "check": {
+        "path": "/health",
+        "method": "GET",
+        "expected_status": 200,
+        "thresholds": {
+          "p95": 100,
+          "p99": 200
+        }
+      }
+    }
+  },
+  "alerts": {
+    "slack_webhook": "${SLACK_WEBHOOK_URL}",
+    "email": "${ALERT_EMAIL}",
+    "conditions": {
+      "error_rate_critical": 0.10,
+      "error_rate_warning": 0.05,
+      "latency_critical_ms": 2000,
+      "latency_warning_ms": 1000
+    }
+  },
+  "reporting": {
+    "output_formats": ["json", "html", "csv"],
+    "retention_days": 30,
+    "comparison": {
+      "enabled": true,
+      "baseline_file": "baseline-results.json"
+    }
+  }
+}

@@ -1,0 +1,311 @@
+---
+# Namespace-level Auto-Instrumentation Configuration
+# Enables automatic instrumentation for all supported languages
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: auto-instrumentation
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: auto-instrumentation
+    app.kubernetes.io/component: instrumentation
+    app.kubernetes.io/part-of: opentelemetry
+  annotations:
+    description: "Default auto-instrumentation for all supported languages"
+spec:
+  # Exporter endpoint configuration
+  exporter:
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+  # Propagators for distributed tracing context
+  # W3C Trace Context and Baggage are the recommended standards
+  propagators:
+    - tracecontext  # W3C Trace Context (standard)
+    - baggage       # W3C Baggage (standard)
+    - b3            # B3 single-header (Zipkin compatibility)
+    - b3multi       # B3 multi-header (Zipkin compatibility)
+
+  # Sampler configuration
+  # parentbased_traceidratio respects parent sampling decisions
+  sampler:
+    type: parentbased_traceidratio
+    argument: "1.0"  # 100% sampling ratio (adjust for production)
+
+  # Resource attributes added to all telemetry
+  resource:
+    addK8sUIDAttributes: true
+    resourceAttributes:
+      # Kubernetes metadata (populated automatically)
+      k8s.container.name:
+      k8s.deployment.name:
+      k8s.namespace.name:
+      k8s.node.name:
+      k8s.pod.name:
+      k8s.pod.uid:
+      k8s.replicaset.name:
+      # Custom static attributes
+      telemetry.auto.version:
+        value: "1.0.0"
+
+  # Environment variables injected into all instrumented pods
+  env:
+    # Service name from pod label
+    - name: OTEL_SERVICE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.labels['app.kubernetes.io/name']
+
+    # Kubernetes metadata
+    - name: OTEL_K8S_POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+    - name: OTEL_K8S_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.namespace
+    - name: OTEL_K8S_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: OTEL_K8S_POD_IP
+      valueFrom:
+        fieldRef:
+          fieldPath: status.podIP
+    - name: OTEL_K8S_POD_UID
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.uid
+
+    # Common OTLP configuration
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.observability.svc.cluster.local:4318
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: http/protobuf
+
+    # Enable all telemetry types
+    - name: OTEL_TRACES_EXPORTER
+      value: otlp
+    - name: OTEL_METRICS_EXPORTER
+      value: otlp
+    - name: OTEL_LOGS_EXPORTER
+      value: otlp
+
+  # Python auto-instrumentation configuration
+  python:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.43b0
+    env:
+      # Enable log correlation with traces
+      - name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED
+        value: "true"
+      - name: OTEL_PYTHON_LOG_CORRELATION
+        value: "true"
+      # Exclude health check endpoints
+      - name: OTEL_PYTHON_FASTAPI_EXCLUDED_URLS
+        value: "/health,/healthz,/readyz,/livez,/metrics"
+      - name: OTEL_PYTHON_FLASK_EXCLUDED_URLS
+        value: "/health,/healthz,/readyz,/livez,/metrics"
+      - name: OTEL_PYTHON_DJANGO_EXCLUDED_URLS
+        value: "/health,/healthz,/readyz,/livez,/metrics"
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 64Mi
+      requests:
+        cpu: 50m
+        memory: 32Mi
+    volumeLimitSize: 200Mi
+
+  # Node.js auto-instrumentation configuration
+  nodejs:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.46.0
+    env:
+      # Enable log correlation
+      - name: OTEL_LOG_LEVEL
+        value: info
+      # Exclude health check endpoints
+      - name: OTEL_INSTRUMENTATION_HTTP_IGNORE_PATHS
+        value: "/health,/healthz,/readyz,/livez,/metrics"
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    volumeLimitSize: 200Mi
+
+  # Java auto-instrumentation configuration
+  java:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:1.32.0
+    env:
+      # Log correlation
+      - name: OTEL_INSTRUMENTATION_LOG4J_APPENDER_ENABLED
+        value: "true"
+      - name: OTEL_INSTRUMENTATION_LOGBACK_APPENDER_ENABLED
+        value: "true"
+      # Exclude health check endpoints
+      - name: OTEL_INSTRUMENTATION_HTTP_SERVER_IGNORE_PATHS
+        value: "/health,/healthz,/readyz,/livez,/metrics,/actuator/*"
+      # Resource attributes from environment
+      - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+        valueFrom:
+          fieldRef:
+            fieldPath: metadata.name
+      - name: OTEL_RESOURCE_ATTRIBUTES_NODE_NAME
+        valueFrom:
+          fieldRef:
+            fieldPath: spec.nodeName
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    volumeLimitSize: 200Mi
+
+  # .NET auto-instrumentation configuration
+  dotnet:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-dotnet:1.2.0
+    env:
+      # Log correlation
+      - name: OTEL_DOTNET_AUTO_LOGS_CONSOLE_EXPORTER_ENABLED
+        value: "false"
+      - name: OTEL_DOTNET_AUTO_LOGS_INCLUDE_FORMATTED_MESSAGE
+        value: "true"
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    volumeLimitSize: 200Mi
+
+  # Go auto-instrumentation configuration (eBPF-based)
+  go:
+    image: ghcr.io/open-telemetry/opentelemetry-go-instrumentation/autoinstrumentation-go:v0.10.0-alpha
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    volumeLimitSize: 200Mi
+
+---
+# Production-optimized instrumentation with sampling
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata:
+  name: auto-instrumentation-production
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: auto-instrumentation-production
+    app.kubernetes.io/component: instrumentation
+    app.kubernetes.io/part-of: opentelemetry
+spec:
+  exporter:
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318
+
+  propagators:
+    - tracecontext
+    - baggage
+
+  # Production sampling: 10% of traces
+  sampler:
+    type: parentbased_traceidratio
+    argument: "0.1"
+
+  resource:
+    addK8sUIDAttributes: true
+
+  env:
+    - name: OTEL_SERVICE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.labels['app.kubernetes.io/name']
+    - name: OTEL_K8S_POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+    - name: OTEL_K8S_NAMESPACE
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.namespace
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.observability.svc.cluster.local:4318
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: http/protobuf
+    # Enable metrics and traces, logs via sampler
+    - name: OTEL_TRACES_EXPORTER
+      value: otlp
+    - name: OTEL_METRICS_EXPORTER
+      value: otlp
+    - name: OTEL_LOGS_EXPORTER
+      value: otlp
+
+  python:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.43b0
+    env:
+      - name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED
+        value: "true"
+      - name: OTEL_PYTHON_LOG_CORRELATION
+        value: "true"
+      - name: OTEL_PYTHON_FASTAPI_EXCLUDED_URLS
+        value: "/health,/healthz,/readyz,/livez,/metrics"
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 64Mi
+      requests:
+        cpu: 50m
+        memory: 32Mi
+
+  nodejs:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.46.0
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+
+  java:
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:1.32.0
+    resourceRequirements:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+
+---
+# Pod annotation reference for enabling auto-instrumentation
+# Add these annotations to pods to enable instrumentation:
+#
+# For Python:
+#   instrumentation.opentelemetry.io/inject-python: "true"
+#   instrumentation.opentelemetry.io/container-names: "app-container"  # Optional: specific container
+#
+# For Node.js:
+#   instrumentation.opentelemetry.io/inject-nodejs: "true"
+#
+# For Java:
+#   instrumentation.opentelemetry.io/inject-java: "true"
+#
+# For .NET:
+#   instrumentation.opentelemetry.io/inject-dotnet: "true"
+#
+# For Go:
+#   instrumentation.opentelemetry.io/inject-go: "true"
+#
+# To use a specific Instrumentation CR:
+#   instrumentation.opentelemetry.io/inject-python: "observability/python-fastapi-instrumentation"
+#
+# To override service name:
+#   resource.opentelemetry.io/service-name: "my-custom-service-name"

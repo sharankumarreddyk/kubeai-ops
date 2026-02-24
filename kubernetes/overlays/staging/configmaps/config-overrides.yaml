@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: staging-config-overrides
+  labels:
+    environment: staging
+data:
+  # Application Configuration
+  APP_ENV: "staging"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+  DEBUG_MODE: "false"
+
+  # AWS Configuration
+  AWS_REGION: "us-east-1"
+
+  # Database Configuration
+  DB_HOST: "gitops-staging-postgres.cluster-xxxxx.us-east-1.rds.amazonaws.com"
+  DB_PORT: "5432"
+  DB_SSL_MODE: "require"
+  DB_MAX_CONNECTIONS: "50"
+  DB_IDLE_TIMEOUT: "300"
+  DB_CONNECTION_TIMEOUT: "10"
+
+  # Redis Configuration (ElastiCache)
+  REDIS_HOST: "gitops-staging-redis.xxxxx.ng.0001.use1.cache.amazonaws.com"
+  REDIS_PORT: "6379"
+  REDIS_SSL: "true"
+  REDIS_MAX_CONNECTIONS: "20"
+
+  # Service URLs
+  API_GATEWAY_URL: "http://api-gateway.gitops-staging.svc.cluster.local:8000"
+  ORDER_SERVICE_URL: "http://order-service.gitops-staging.svc.cluster.local:8001"
+  USER_SERVICE_URL: "http://user-service.gitops-staging.svc.cluster.local:8002"
+  NOTIFICATION_SERVICE_URL: "http://notification-service.gitops-staging.svc.cluster.local:8003"
+  INVENTORY_SERVICE_URL: "http://inventory-service.gitops-staging.svc.cluster.local:8004"
+
+  # External URLs
+  PUBLIC_API_URL: "https://staging-api.gitops-platform.example.com"
+
+  # Message Queue Configuration (SQS)
+  SQS_QUEUE_PREFIX: "gitops-staging-"
+  ORDER_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/ACCOUNT_ID/gitops-staging-orders"
+  NOTIFICATION_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/ACCOUNT_ID/gitops-staging-notifications"
+  SQS_VISIBILITY_TIMEOUT: "60"
+  SQS_MAX_RECEIVE_COUNT: "3"
+
+  # S3 Configuration
+  S3_BUCKET_PREFIX: "gitops-staging-"
+  ASSETS_BUCKET: "gitops-staging-assets"
+
+  # Observability
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4317"
+  OTEL_SERVICE_NAME: "gitops-platform-staging"
+  METRICS_ENABLED: "true"
+  TRACING_ENABLED: "true"
+  TRACING_SAMPLE_RATE: "0.25"
+  PROMETHEUS_ENABLED: "true"
+  PROFILING_ENABLED: "true"
+
+  # Feature Flags
+  FEATURE_NEW_CHECKOUT: "true"
+  FEATURE_BETA_UI: "false"
+  FEATURE_EXPERIMENTAL: "false"
+
+  # Rate Limiting
+  RATE_LIMIT_REQUESTS_PER_SECOND: "500"
+  RATE_LIMIT_BURST: "1000"
+
+  # CORS Configuration
+  CORS_ALLOWED_ORIGINS: "https://staging.gitops-platform.example.com"
+
+  # Security
+  SECURITY_HEADERS_ENABLED: "true"
+  CSRF_ENABLED: "true"
+  HSTS_ENABLED: "true"
+
+  # Cache Configuration
+  CACHE_TTL_SECONDS: "300"
+  CACHE_MAX_SIZE: "1000"

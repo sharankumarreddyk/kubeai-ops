@@ -1,0 +1,441 @@
+# =============================================================================
+# Kube-bench CronJob Configuration
+# =============================================================================
+#
+# Kube-bench is a Go application that checks whether Kubernetes is deployed
+# securely by running the checks documented in the CIS Kubernetes Benchmark.
+#
+# This configuration creates:
+# - A CronJob that runs kube-bench periodically
+# - Output storage options (PVC or S3)
+# - RBAC for necessary permissions
+# - ConfigMaps for custom check configurations
+#
+# CIS Kubernetes Benchmark checks include:
+# - Control Plane Components (API server, controller manager, scheduler, etcd)
+# - Worker Node Components (kubelet, kube-proxy)
+# - Control Plane Configuration (authentication, authorization, logging)
+# - Worker Node Configuration (system configuration)
+# - Kubernetes Policies (RBAC, PSP/PSA, network policies, secrets)
+#
+# Reference: https://github.com/aquasecurity/kube-bench
+# CIS Benchmarks: https://www.cisecurity.org/benchmark/kubernetes
+# =============================================================================
+
+---
+# Namespace for security scanning
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: security-scanning
+  labels:
+    app.kubernetes.io/name: security-scanning
+    # Privileged required - kube-bench needs host access to check configurations
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: baseline
+
+---
+# ServiceAccount for kube-bench
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kube-bench
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: security-scanner
+
+---
+# ClusterRole for kube-bench
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kube-bench
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: rbac
+rules:
+  # Read-only access to check RBAC configurations
+  - apiGroups: [""]
+    resources: ["nodes", "pods", "services", "namespaces", "configmaps", "serviceaccounts"]
+    verbs: ["get", "list"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list"]
+  - apiGroups: ["policy"]
+    resources: ["podsecuritypolicies"]
+    verbs: ["get", "list"]
+  # Check admission configurations
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations", "mutatingwebhookconfigurations"]
+    verbs: ["get", "list"]
+
+---
+# ClusterRoleBinding for kube-bench
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kube-bench
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: rbac
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kube-bench
+subjects:
+  - kind: ServiceAccount
+    name: kube-bench
+    namespace: security-scanning
+
+---
+# PersistentVolumeClaim for storing kube-bench results
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kube-bench-results
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: standard  # Adjust based on your cluster
+
+---
+# ConfigMap for S3 upload configuration (optional)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kube-bench-s3-config
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: configuration
+data:
+  S3_BUCKET: "my-security-reports-bucket"
+  S3_PREFIX: "kube-bench"
+  S3_REGION: "us-west-2"
+  # Upload script
+  upload-to-s3.sh: |
+    #!/bin/bash
+    set -e
+
+    TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+    CLUSTER_NAME=${CLUSTER_NAME:-"unknown"}
+    REPORT_FILE="/results/kube-bench-${CLUSTER_NAME}-${TIMESTAMP}.json"
+
+    # Run kube-bench and save results
+    kube-bench run --json > "${REPORT_FILE}"
+
+    # Upload to S3 if configured
+    if [ -n "${S3_BUCKET}" ]; then
+      aws s3 cp "${REPORT_FILE}" "s3://${S3_BUCKET}/${S3_PREFIX}/"
+      echo "Report uploaded to s3://${S3_BUCKET}/${S3_PREFIX}/$(basename ${REPORT_FILE})"
+    fi
+
+    # Keep only last 30 reports locally
+    ls -t /results/kube-bench-*.json | tail -n +31 | xargs -r rm
+
+    echo "Kube-bench scan completed: ${REPORT_FILE}"
+
+---
+# CronJob for periodic kube-bench scans
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: kube-bench-scan
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: scanner
+spec:
+  # Run daily at 2 AM UTC
+  schedule: "0 2 * * *"
+  # Keep last 3 successful and 1 failed jobs
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  # Don't run if previous job is still running
+  concurrencyPolicy: Forbid
+  # Start deadline - if missed by 1 hour, skip
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-bench
+        app.kubernetes.io/component: scanner
+    spec:
+      # Retry up to 3 times on failure
+      backoffLimit: 3
+      # Timeout after 30 minutes
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: kube-bench
+            app.kubernetes.io/component: scanner
+          annotations:
+            container.apparmor.security.beta.kubernetes.io/kube-bench: unconfined
+        spec:
+          serviceAccountName: kube-bench
+          # Run on control plane nodes when possible
+          tolerations:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+            - key: node-role.kubernetes.io/master
+              operator: Exists
+              effect: NoSchedule
+          # Prefer control plane nodes
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - weight: 100
+                  preference:
+                    matchExpressions:
+                      - key: node-role.kubernetes.io/control-plane
+                        operator: Exists
+          restartPolicy: OnFailure
+          hostPID: true  # Required to check host processes
+          containers:
+            - name: kube-bench
+              image: aquasec/kube-bench:v0.7.0
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  # Create timestamp for report
+                  TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+                  REPORT_DIR="/results"
+
+                  # Run kube-bench with multiple output formats
+                  echo "Running kube-bench scan..."
+
+                  # JSON output for programmatic analysis
+                  kube-bench run --json > "${REPORT_DIR}/kube-bench-${TIMESTAMP}.json"
+
+                  # Text output for human reading
+                  kube-bench run > "${REPORT_DIR}/kube-bench-${TIMESTAMP}.txt"
+
+                  # JUnit output for CI/CD integration
+                  kube-bench run --junit > "${REPORT_DIR}/kube-bench-${TIMESTAMP}-junit.xml"
+
+                  # Summary
+                  echo "=== Kube-bench Scan Summary ==="
+                  jq -r '.Totals | "Pass: \(.total_pass), Fail: \(.total_fail), Warn: \(.total_warn), Info: \(.total_info)"' \
+                    "${REPORT_DIR}/kube-bench-${TIMESTAMP}.json"
+
+                  # Check for critical failures
+                  FAILURES=$(jq '.Totals.total_fail' "${REPORT_DIR}/kube-bench-${TIMESTAMP}.json")
+                  if [ "$FAILURES" -gt 0 ]; then
+                    echo "WARNING: $FAILURES CIS benchmark checks failed!"
+                    echo "Review ${REPORT_DIR}/kube-bench-${TIMESTAMP}.txt for details"
+                  fi
+
+                  # Cleanup old reports (keep last 30)
+                  ls -t ${REPORT_DIR}/kube-bench-*.json 2>/dev/null | tail -n +31 | xargs -r rm
+                  ls -t ${REPORT_DIR}/kube-bench-*.txt 2>/dev/null | tail -n +31 | xargs -r rm
+                  ls -t ${REPORT_DIR}/kube-bench-*.xml 2>/dev/null | tail -n +31 | xargs -r rm
+
+                  echo "Scan completed successfully"
+              volumeMounts:
+                # Mount host paths for checking configurations
+                - name: var-lib-etcd
+                  mountPath: /var/lib/etcd
+                  readOnly: true
+                - name: var-lib-kubelet
+                  mountPath: /var/lib/kubelet
+                  readOnly: true
+                - name: var-lib-kube-scheduler
+                  mountPath: /var/lib/kube-scheduler
+                  readOnly: true
+                - name: var-lib-kube-controller-manager
+                  mountPath: /var/lib/kube-controller-manager
+                  readOnly: true
+                - name: etc-systemd
+                  mountPath: /etc/systemd
+                  readOnly: true
+                - name: lib-systemd
+                  mountPath: /lib/systemd
+                  readOnly: true
+                - name: srv-kubernetes
+                  mountPath: /srv/kubernetes
+                  readOnly: true
+                - name: etc-kubernetes
+                  mountPath: /etc/kubernetes
+                  readOnly: true
+                - name: usr-bin
+                  mountPath: /usr/local/mount-from-host/bin
+                  readOnly: true
+                - name: etc-cni
+                  mountPath: /etc/cni
+                  readOnly: true
+                - name: opt-cni
+                  mountPath: /opt/cni
+                  readOnly: true
+                # PVC for results
+                - name: results
+                  mountPath: /results
+                # Custom config
+                - name: kube-bench-config
+                  mountPath: /etc/kube-bench
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+          volumes:
+            # Host paths for configuration checks
+            - name: var-lib-etcd
+              hostPath:
+                path: /var/lib/etcd
+                type: DirectoryOrCreate
+            - name: var-lib-kubelet
+              hostPath:
+                path: /var/lib/kubelet
+                type: DirectoryOrCreate
+            - name: var-lib-kube-scheduler
+              hostPath:
+                path: /var/lib/kube-scheduler
+                type: DirectoryOrCreate
+            - name: var-lib-kube-controller-manager
+              hostPath:
+                path: /var/lib/kube-controller-manager
+                type: DirectoryOrCreate
+            - name: etc-systemd
+              hostPath:
+                path: /etc/systemd
+                type: DirectoryOrCreate
+            - name: lib-systemd
+              hostPath:
+                path: /lib/systemd
+                type: DirectoryOrCreate
+            - name: srv-kubernetes
+              hostPath:
+                path: /srv/kubernetes
+                type: DirectoryOrCreate
+            - name: etc-kubernetes
+              hostPath:
+                path: /etc/kubernetes
+                type: DirectoryOrCreate
+            - name: usr-bin
+              hostPath:
+                path: /usr/bin
+                type: DirectoryOrCreate
+            - name: etc-cni
+              hostPath:
+                path: /etc/cni
+                type: DirectoryOrCreate
+            - name: opt-cni
+              hostPath:
+                path: /opt/cni
+                type: DirectoryOrCreate
+            # Results storage
+            - name: results
+              persistentVolumeClaim:
+                claimName: kube-bench-results
+            # Custom configuration
+            - name: kube-bench-config
+              configMap:
+                name: kube-bench-custom-config
+                optional: true
+
+---
+# Job for immediate/on-demand scan
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kube-bench-scan-now
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: scanner
+  annotations:
+    description: "Run this job manually for immediate kube-bench scan"
+spec:
+  ttlSecondsAfterFinished: 3600  # Cleanup after 1 hour
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-bench
+        app.kubernetes.io/component: scanner
+    spec:
+      serviceAccountName: kube-bench
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      restartPolicy: Never
+      hostPID: true
+      containers:
+        - name: kube-bench
+          image: aquasec/kube-bench:v0.7.0
+          command: ["kube-bench", "run", "--targets", "node,policies"]
+          volumeMounts:
+            - name: var-lib-kubelet
+              mountPath: /var/lib/kubelet
+              readOnly: true
+            - name: etc-kubernetes
+              mountPath: /etc/kubernetes
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: var-lib-kubelet
+          hostPath:
+            path: /var/lib/kubelet
+            type: DirectoryOrCreate
+        - name: etc-kubernetes
+          hostPath:
+            path: /etc/kubernetes
+            type: DirectoryOrCreate
+
+---
+# PrometheusRule for alerting on kube-bench results
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kube-bench-alerts
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: alerting
+spec:
+  groups:
+    - name: kube-bench
+      rules:
+        - alert: KubeBenchScanFailed
+          expr: |
+            kube_job_status_failed{namespace="security-scanning", job_name=~"kube-bench-scan.*"} > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kube-bench security scan failed"
+            description: "The kube-bench CIS benchmark scan job has failed. Check job logs for details."
+
+        - alert: KubeBenchHighFailures
+          expr: |
+            kube_bench_total_fail > 10
+          for: 1h
+          labels:
+            severity: critical
+          annotations:
+            summary: "High number of CIS benchmark failures"
+            description: "Kube-bench detected {{ $value }} CIS benchmark failures. Review and remediate."

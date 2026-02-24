@@ -1,0 +1,347 @@
+# =============================================================================
+# Release Workflow
+# =============================================================================
+# Creates GitHub releases with changelogs and artifacts
+# Triggers on version tags (v*)
+# =============================================================================
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  packages: read
+
+env:
+  HELM_CHART_PATH: charts/gitops-platform
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Validate release
+  # ---------------------------------------------------------------------------
+  validate:
+    name: Validate Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract version info
+        id: version
+        run: |
+          # Extract version from tag
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+          # Check if this is a prerelease
+          if [[ "$VERSION" == *"-"* ]]; then
+            echo "prerelease=true" >> $GITHUB_OUTPUT
+          else
+            echo "prerelease=false" >> $GITHUB_OUTPUT
+          fi
+
+          echo "Version: $VERSION"
+          echo "Prerelease: ${{ steps.version.outputs.prerelease }}"
+
+      - name: Validate semver
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$ ]]; then
+            echo "Error: Invalid semantic version: $VERSION"
+            exit 1
+          fi
+          echo "Valid semantic version: $VERSION"
+
+  # ---------------------------------------------------------------------------
+  # Generate changelog
+  # ---------------------------------------------------------------------------
+  changelog:
+    name: Generate Changelog
+    runs-on: ubuntu-latest
+    needs: validate
+    outputs:
+      changelog: ${{ steps.changelog.outputs.changelog }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get previous tag
+        id: previous-tag
+        run: |
+          # Get the previous tag
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          if [ -z "$PREVIOUS_TAG" ]; then
+            # No previous tag, use first commit
+            PREVIOUS_TAG=$(git rev-list --max-parents=0 HEAD)
+          fi
+          echo "previous_tag=$PREVIOUS_TAG" >> $GITHUB_OUTPUT
+          echo "Previous tag: $PREVIOUS_TAG"
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          PREVIOUS_TAG="${{ steps.previous-tag.outputs.previous_tag }}"
+          CURRENT_TAG="${GITHUB_REF#refs/tags/}"
+
+          echo "Generating changelog from $PREVIOUS_TAG to $CURRENT_TAG"
+
+          # Create changelog
+          CHANGELOG=$(cat <<'CHANGELOG_EOF'
+          ## What's Changed
+
+          CHANGELOG_EOF
+          )
+
+          # Group commits by type
+          declare -A COMMIT_TYPES=(
+            ["feat"]="Features"
+            ["fix"]="Bug Fixes"
+            ["docs"]="Documentation"
+            ["refactor"]="Refactoring"
+            ["perf"]="Performance"
+            ["test"]="Tests"
+            ["ci"]="CI/CD"
+            ["chore"]="Maintenance"
+          )
+
+          for type in feat fix docs refactor perf test ci chore; do
+            COMMITS=$(git log --oneline "$PREVIOUS_TAG..$CURRENT_TAG" --grep="^$type" --pretty=format:"- %s (%h)" 2>/dev/null || true)
+            if [ -n "$COMMITS" ]; then
+              CHANGELOG+="### ${COMMIT_TYPES[$type]}"$'\n'
+              CHANGELOG+="$COMMITS"$'\n\n'
+            fi
+          done
+
+          # Add other commits
+          OTHER_COMMITS=$(git log --oneline "$PREVIOUS_TAG..$CURRENT_TAG" --pretty=format:"- %s (%h)" | grep -v -E "^- (feat|fix|docs|refactor|perf|test|ci|chore)" || true)
+          if [ -n "$OTHER_COMMITS" ]; then
+            CHANGELOG+="### Other Changes"$'\n'
+            CHANGELOG+="$OTHER_COMMITS"$'\n\n'
+          fi
+
+          # Add contributors
+          CONTRIBUTORS=$(git log "$PREVIOUS_TAG..$CURRENT_TAG" --pretty=format:"%an" | sort -u | while read name; do echo "- @$name"; done)
+          if [ -n "$CONTRIBUTORS" ]; then
+            CHANGELOG+="### Contributors"$'\n'
+            CHANGELOG+="$CONTRIBUTORS"$'\n'
+          fi
+
+          # Write to file for multi-line output
+          echo "$CHANGELOG" > changelog.md
+
+          # Set output using delimiter
+          {
+            echo 'changelog<<EOF'
+            cat changelog.md
+            echo 'EOF'
+          } >> $GITHUB_OUTPUT
+
+      - name: Upload changelog artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: changelog
+          path: changelog.md
+          retention-days: 5
+
+  # ---------------------------------------------------------------------------
+  # Build release artifacts
+  # ---------------------------------------------------------------------------
+  artifacts:
+    name: Build Artifacts
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Create Helm chart directory if not exists
+        run: |
+          mkdir -p ${{ env.HELM_CHART_PATH }}
+
+          # Check if Chart.yaml exists, if not create a placeholder
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/Chart.yaml" ]; then
+            cat > "${{ env.HELM_CHART_PATH }}/Chart.yaml" <<EOF
+          apiVersion: v2
+          name: gitops-platform
+          description: A Helm chart for GitOps Platform
+          type: application
+          version: ${{ needs.validate.outputs.version }}
+          appVersion: "${{ needs.validate.outputs.version }}"
+          maintainers:
+            - name: GitOps Platform Team
+          home: https://github.com/${{ github.repository }}
+          sources:
+            - https://github.com/${{ github.repository }}
+          keywords:
+            - gitops
+            - kubernetes
+            - incident-management
+            - ai
+          EOF
+
+            # Create minimal values.yaml
+            cat > "${{ env.HELM_CHART_PATH }}/values.yaml" <<EOF
+          # Default values for gitops-platform
+          replicaCount: 1
+
+          image:
+            repository: ghcr.io/${{ github.repository_owner }}/gitops-platform
+            pullPolicy: IfNotPresent
+            tag: "v${{ needs.validate.outputs.version }}"
+
+          services:
+            aiIncidentAgent:
+              enabled: true
+            incidentDashboard:
+              enabled: true
+            apiGateway:
+              enabled: true
+            orderService:
+              enabled: true
+            notificationService:
+              enabled: true
+          EOF
+
+            # Create templates directory
+            mkdir -p "${{ env.HELM_CHART_PATH }}/templates"
+            echo "# Helm templates placeholder" > "${{ env.HELM_CHART_PATH }}/templates/.gitkeep"
+          fi
+
+      - name: Update chart version
+        run: |
+          VERSION="${{ needs.validate.outputs.version }}"
+          if [ -f "${{ env.HELM_CHART_PATH }}/Chart.yaml" ]; then
+            sed -i "s/^version:.*/version: $VERSION/" "${{ env.HELM_CHART_PATH }}/Chart.yaml"
+            sed -i "s/^appVersion:.*/appVersion: \"$VERSION\"/" "${{ env.HELM_CHART_PATH }}/Chart.yaml"
+          fi
+
+      - name: Package Helm chart
+        run: |
+          helm package ${{ env.HELM_CHART_PATH }} -d ./artifacts
+          echo "Packaged chart:"
+          ls -la ./artifacts/
+
+      - name: Create source archive
+        run: |
+          VERSION="${{ needs.validate.outputs.version }}"
+          tar -czvf "./artifacts/gitops-platform-${VERSION}-source.tar.gz" \
+            --exclude='.git' \
+            --exclude='artifacts' \
+            --exclude='node_modules' \
+            --exclude='__pycache__' \
+            --exclude='.venv' \
+            --exclude='*.pyc' \
+            .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: artifacts/
+          retention-days: 5
+
+  # ---------------------------------------------------------------------------
+  # Create GitHub release
+  # ---------------------------------------------------------------------------
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    needs: [validate, changelog, artifacts]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: artifacts/
+
+      - name: Download changelog
+        uses: actions/download-artifact@v4
+        with:
+          name: changelog
+          path: ./
+
+      - name: List artifacts
+        run: |
+          echo "Release artifacts:"
+          ls -la artifacts/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release v${{ needs.validate.outputs.version }}
+          body_path: changelog.md
+          draft: false
+          prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
+          files: |
+            artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create release summary
+        run: |
+          echo "## Release Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Version" >> $GITHUB_STEP_SUMMARY
+          echo "- **Version:** v${{ needs.validate.outputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Prerelease:** ${{ needs.validate.outputs.prerelease }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Artifacts" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          ls -la artifacts/ >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+
+  # ---------------------------------------------------------------------------
+  # Trigger dependent workflows
+  # ---------------------------------------------------------------------------
+  trigger-publish:
+    name: Trigger Image Publish
+    runs-on: ubuntu-latest
+    needs: release
+    steps:
+      - name: Trigger publish-images workflow
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'publish-images.yml',
+              ref: context.ref,
+              inputs: {
+                services: 'all'
+              }
+            });
+            console.log('Triggered publish-images workflow');
+
+      - name: Trigger helm-publish workflow
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'helm-publish.yml',
+              ref: context.ref
+            });
+            console.log('Triggered helm-publish workflow');

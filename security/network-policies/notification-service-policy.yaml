@@ -1,0 +1,132 @@
+# Notification Service Network Policy
+# Controls traffic flow for the Notification Service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: notification-service-policy
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: application
+  annotations:
+    description: "Network policy for Notification Service - handles email, SMS, push notifications"
+    security.kubernetes.io/severity: "medium"
+    policy.kubernetes.io/reason: "Notification Service requires external gateway access"
+spec:
+  podSelector:
+    matchLabels:
+      app: notification-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow ingress from API Gateway
+    - from:
+        - podSelector:
+            matchLabels:
+              app: api-gateway
+      ports:
+        - protocol: TCP
+          port: 8002
+    # Allow ingress from Order Service (for event-driven notifications)
+    - from:
+        - podSelector:
+            matchLabels:
+              app: order-service
+      ports:
+        - protocol: TCP
+          port: 8002
+    # Allow health check probes
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8002
+  egress:
+    # Allow egress to PostgreSQL database
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgresql
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Allow egress to external PostgreSQL (if using managed database)
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8  # Internal network for managed DB
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Allow egress to external SMTP servers
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 25    # SMTP
+        - protocol: TCP
+          port: 465   # SMTPS
+        - protocol: TCP
+          port: 587   # SMTP Submission
+        - protocol: TCP
+          port: 2525  # Alternative SMTP
+    # Allow egress to external SMS gateways (HTTPS)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+    # Allow egress to push notification services (FCM, APNs)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 5228  # FCM
+        - protocol: TCP
+          port: 5229  # FCM
+        - protocol: TCP
+          port: 5230  # FCM
+    # Allow egress to DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow egress to CoreDNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: coredns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

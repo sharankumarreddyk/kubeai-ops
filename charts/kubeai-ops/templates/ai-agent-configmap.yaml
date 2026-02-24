@@ -1,0 +1,127 @@
+{{- if .Values.aiAgent.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeai-ops.aiAgent.labels" . | nindent 4 }}
+data:
+  # AI Provider Configuration
+  AI_PROVIDER: {{ .Values.aiAgent.config.provider | quote }}
+  AI_MODEL: {{ .Values.aiAgent.config.model | quote }}
+  AI_MAX_TOKENS: {{ .Values.aiAgent.config.maxTokens | quote }}
+  AI_TEMPERATURE: {{ .Values.aiAgent.config.temperature | quote }}
+  AI_TIMEOUT: {{ .Values.aiAgent.config.timeout | quote }}
+  AI_MAX_RETRIES: {{ .Values.aiAgent.config.maxRetries | quote }}
+  AI_DEBUG: {{ .Values.aiAgent.config.debug | quote }}
+  AI_CACHE_ENABLED: {{ .Values.aiAgent.config.cacheEnabled | quote }}
+  AI_CACHE_TTL: {{ .Values.aiAgent.config.cacheTtl | quote }}
+
+  # Kubernetes Configuration
+  K8S_ENABLED: {{ .Values.aiAgent.kubernetes.enabled | quote }}
+  {{- if .Values.aiAgent.kubernetes.namespaces }}
+  K8S_NAMESPACES: {{ .Values.aiAgent.kubernetes.namespaces | join "," | quote }}
+  {{- end }}
+  K8S_SECRETS_ACCESS: {{ .Values.aiAgent.kubernetes.secretsAccess | quote }}
+  K8S_EXEC_ENABLED: {{ .Values.aiAgent.kubernetes.execEnabled | quote }}
+
+  # Prometheus Configuration
+  {{- if .Values.prometheus.enabled }}
+  PROMETHEUS_ENABLED: "true"
+  {{- if .Values.prometheus.alerts.enabled }}
+  PROMETHEUS_ALERTS_ENABLED: "true"
+  PROMETHEUS_ALERT_SEVERITIES: {{ .Values.prometheus.alerts.severities | join "," | quote }}
+  {{- end }}
+  {{- else }}
+  PROMETHEUS_ENABLED: "false"
+  {{- end }}
+
+  # Slack Configuration
+  {{- if .Values.slack.enabled }}
+  SLACK_ENABLED: "true"
+  SLACK_USERNAME: {{ .Values.slack.config.username | quote }}
+  SLACK_ICON_EMOJI: {{ .Values.slack.config.iconEmoji | quote }}
+  SLACK_NOTIFY_SEVERITIES: {{ .Values.slack.config.notifySeverities | join "," | quote }}
+  SLACK_INCLUDE_ANALYSIS: {{ .Values.slack.config.includeAnalysis | quote }}
+  SLACK_INCLUDE_REMEDIATION: {{ .Values.slack.config.includeRemediation | quote }}
+  {{- else }}
+  SLACK_ENABLED: "false"
+  {{- end }}
+
+  # PagerDuty Configuration
+  {{- if .Values.pagerduty.enabled }}
+  PAGERDUTY_ENABLED: "true"
+  {{- else }}
+  PAGERDUTY_ENABLED: "false"
+  {{- end }}
+
+  # Application Configuration
+  config.yaml: |
+    server:
+      port: 8080
+      metricsPort: 9090
+      readTimeout: 30s
+      writeTimeout: 30s
+
+    ai:
+      provider: {{ .Values.aiAgent.config.provider }}
+      model: {{ .Values.aiAgent.config.model }}
+      maxTokens: {{ .Values.aiAgent.config.maxTokens }}
+      temperature: {{ .Values.aiAgent.config.temperature }}
+      timeout: {{ .Values.aiAgent.config.timeout }}s
+      maxRetries: {{ .Values.aiAgent.config.maxRetries }}
+      cache:
+        enabled: {{ .Values.aiAgent.config.cacheEnabled }}
+        ttl: {{ .Values.aiAgent.config.cacheTtl }}s
+
+    kubernetes:
+      enabled: {{ .Values.aiAgent.kubernetes.enabled }}
+      {{- if .Values.aiAgent.kubernetes.namespaces }}
+      namespaces:
+        {{- range .Values.aiAgent.kubernetes.namespaces }}
+        - {{ . }}
+        {{- end }}
+      {{- end }}
+      secretsAccess: {{ .Values.aiAgent.kubernetes.secretsAccess }}
+      execEnabled: {{ .Values.aiAgent.kubernetes.execEnabled }}
+
+    prometheus:
+      enabled: {{ .Values.prometheus.enabled }}
+      {{- if .Values.prometheus.enabled }}
+      url: {{ include "kubeai-ops.prometheus.url" . }}
+      alerts:
+        enabled: {{ .Values.prometheus.alerts.enabled }}
+        severities:
+          {{- range .Values.prometheus.alerts.severities }}
+          - {{ . }}
+          {{- end }}
+      {{- end }}
+
+    {{- if .Values.slack.enabled }}
+    slack:
+      enabled: true
+      channel: {{ .Values.slack.config.channel }}
+      username: {{ .Values.slack.config.username }}
+      iconEmoji: {{ .Values.slack.config.iconEmoji }}
+      notifySeverities:
+        {{- range .Values.slack.config.notifySeverities }}
+        - {{ . }}
+        {{- end }}
+      includeAnalysis: {{ .Values.slack.config.includeAnalysis }}
+      includeRemediation: {{ .Values.slack.config.includeRemediation }}
+    {{- end }}
+
+    {{- if .Values.pagerduty.enabled }}
+    pagerduty:
+      enabled: true
+      severityMapping:
+        {{- range $k, $v := .Values.pagerduty.config.severityMapping }}
+        {{ $k }}: {{ $v }}
+        {{- end }}
+    {{- end }}
+
+    logging:
+      level: {{ if .Values.aiAgent.config.debug }}debug{{ else }}info{{ end }}
+      format: json
+{{- end }}

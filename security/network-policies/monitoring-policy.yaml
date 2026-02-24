@@ -1,0 +1,180 @@
+# Monitoring Network Policy
+# Controls traffic flow for monitoring components (Prometheus scraping)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scraping
+  labels:
+    app.kubernetes.io/name: monitoring-policy
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: monitoring
+  annotations:
+    description: "Allow Prometheus to scrape metrics from application pods"
+    security.kubernetes.io/severity: "low"
+    policy.kubernetes.io/reason: "Required for observability and monitoring"
+spec:
+  podSelector:
+    matchLabels:
+      prometheus.io/scrape: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    # Allow ingress from Prometheus in monitoring namespace
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8000  # API Gateway metrics
+        - protocol: TCP
+          port: 8001  # Order Service metrics
+        - protocol: TCP
+          port: 8002  # Notification Service metrics
+        - protocol: TCP
+          port: 9090  # Prometheus self-metrics
+        - protocol: TCP
+          port: 9100  # Node exporter
+        - protocol: TCP
+          port: 9113  # Nginx exporter
+        - protocol: TCP
+          port: 9187  # PostgreSQL exporter
+---
+# Prometheus Server Network Policy
+# Controls traffic for Prometheus server itself
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-server-policy
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: monitoring
+  annotations:
+    description: "Network policy for Prometheus server"
+    security.kubernetes.io/severity: "medium"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow ingress from Grafana for queries
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+      ports:
+        - protocol: TCP
+          port: 9090
+    # Allow ingress from Alertmanager
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alertmanager
+      ports:
+        - protocol: TCP
+          port: 9090
+  egress:
+    # Allow egress to all namespaces for scraping
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000
+        - protocol: TCP
+          port: 8001
+        - protocol: TCP
+          port: 8002
+        - protocol: TCP
+          port: 9090
+        - protocol: TCP
+          port: 9100
+        - protocol: TCP
+          port: 9113
+        - protocol: TCP
+          port: 9187
+    # Allow egress to Alertmanager
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alertmanager
+      ports:
+        - protocol: TCP
+          port: 9093
+    # Allow egress to DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Grafana Network Policy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana-policy
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: monitoring
+  annotations:
+    description: "Network policy for Grafana dashboard"
+    security.kubernetes.io/severity: "medium"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow ingress from ingress controller
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+  egress:
+    # Allow egress to Prometheus
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9090
+    # Allow egress to Loki for logs
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+      ports:
+        - protocol: TCP
+          port: 3100
+    # Allow egress to DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

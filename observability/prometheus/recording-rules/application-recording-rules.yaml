@@ -1,0 +1,534 @@
+# Application Recording Rules
+# PrometheusRule CRD for pre-computed application metrics
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: application-recording-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: recording-rules
+    prometheus: kube-prometheus
+    role: recording-rules
+spec:
+  groups:
+    # HTTP Request Recording Rules
+    - name: http.requests.rules
+      interval: 30s
+      rules:
+        # HTTP request rate by job
+        - record: job:http_requests_total:rate5m
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_requests_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP request rate by job and method
+        - record: job:http_requests_total:rate5m_by_method
+          expr: |
+            sum by (job, namespace, service, method) (
+              rate(http_requests_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP request rate by job and status code
+        - record: job:http_requests_total:rate5m_by_code
+          expr: |
+            sum by (job, namespace, service, code) (
+              rate(http_requests_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP request rate by job and path (for top endpoints)
+        - record: job:http_requests_total:rate5m_by_path
+          expr: |
+            sum by (job, namespace, service, path) (
+              rate(http_requests_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP error rate by job
+        - record: job:http_request_errors:rate5m
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_requests_total{code=~"5.."}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP client error rate by job
+        - record: job:http_request_client_errors:rate5m
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_requests_total{code=~"4.."}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP error ratio
+        - record: job:http_request_error_ratio:rate5m
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_requests_total{code=~"5.."}[5m])
+            )
+            /
+            sum by (job, namespace, service) (
+              rate(http_requests_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # HTTP success rate (SLI)
+        - record: job:http_request_success_rate:rate5m
+          expr: |
+            1 - (
+              sum by (job, namespace, service) (
+                rate(http_requests_total{code=~"5.."}[5m])
+              )
+              /
+              sum by (job, namespace, service) (
+                rate(http_requests_total[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+    # HTTP Request Duration Recording Rules
+    - name: http.duration.rules
+      interval: 30s
+      rules:
+        # P50 latency by job
+        - record: job:http_request_duration_seconds:p50
+          expr: |
+            histogram_quantile(0.50,
+              sum by (job, namespace, service, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # P90 latency by job
+        - record: job:http_request_duration_seconds:p90
+          expr: |
+            histogram_quantile(0.90,
+              sum by (job, namespace, service, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # P95 latency by job
+        - record: job:http_request_duration_seconds:p95
+          expr: |
+            histogram_quantile(0.95,
+              sum by (job, namespace, service, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # P99 latency by job
+        - record: job:http_request_duration_seconds:p99
+          expr: |
+            histogram_quantile(0.99,
+              sum by (job, namespace, service, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # P999 latency by job
+        - record: job:http_request_duration_seconds:p999
+          expr: |
+            histogram_quantile(0.999,
+              sum by (job, namespace, service, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # Average latency by job
+        - record: job:http_request_duration_seconds:avg
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_request_duration_seconds_sum[5m])
+            )
+            /
+            sum by (job, namespace, service) (
+              rate(http_request_duration_seconds_count[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # P50 latency by job and path
+        - record: job:http_request_duration_seconds:p50_by_path
+          expr: |
+            histogram_quantile(0.50,
+              sum by (job, namespace, service, path, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # P90 latency by job and path
+        - record: job:http_request_duration_seconds:p90_by_path
+          expr: |
+            histogram_quantile(0.90,
+              sum by (job, namespace, service, path, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # P99 latency by job and path
+        - record: job:http_request_duration_seconds:p99_by_path
+          expr: |
+            histogram_quantile(0.99,
+              sum by (job, namespace, service, path, le) (
+                rate(http_request_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+    # gRPC Recording Rules
+    - name: grpc.rules
+      interval: 30s
+      rules:
+        # gRPC request rate by job
+        - record: job:grpc_server_handled_total:rate5m
+          expr: |
+            sum by (job, namespace, service, grpc_service, grpc_method) (
+              rate(grpc_server_handled_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # gRPC error rate by job
+        - record: job:grpc_server_errors:rate5m
+          expr: |
+            sum by (job, namespace, service, grpc_service) (
+              rate(grpc_server_handled_total{grpc_code!="OK"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # gRPC success rate
+        - record: job:grpc_server_success_rate:rate5m
+          expr: |
+            sum by (job, namespace, service, grpc_service) (
+              rate(grpc_server_handled_total{grpc_code="OK"}[5m])
+            )
+            /
+            sum by (job, namespace, service, grpc_service) (
+              rate(grpc_server_handled_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # gRPC P50 latency
+        - record: job:grpc_server_handling_seconds:p50
+          expr: |
+            histogram_quantile(0.50,
+              sum by (job, namespace, service, grpc_service, le) (
+                rate(grpc_server_handling_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # gRPC P90 latency
+        - record: job:grpc_server_handling_seconds:p90
+          expr: |
+            histogram_quantile(0.90,
+              sum by (job, namespace, service, grpc_service, le) (
+                rate(grpc_server_handling_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # gRPC P99 latency
+        - record: job:grpc_server_handling_seconds:p99
+          expr: |
+            histogram_quantile(0.99,
+              sum by (job, namespace, service, grpc_service, le) (
+                rate(grpc_server_handling_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+    # Database Connection Recording Rules
+    - name: database.rules
+      interval: 30s
+      rules:
+        # Database connection pool utilization
+        - record: job:db_pool_connections_active:ratio
+          expr: |
+            sum by (job, namespace, service, database) (
+              db_pool_connections_active
+            )
+            /
+            sum by (job, namespace, service, database) (
+              db_pool_connections_max
+            )
+          labels:
+            recording_rule: "true"
+
+        # Database query rate
+        - record: job:db_queries_total:rate5m
+          expr: |
+            sum by (job, namespace, service, database, operation) (
+              rate(db_queries_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Database query errors
+        - record: job:db_query_errors:rate5m
+          expr: |
+            sum by (job, namespace, service, database) (
+              rate(db_queries_total{status="error"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Database query P50 latency
+        - record: job:db_query_duration_seconds:p50
+          expr: |
+            histogram_quantile(0.50,
+              sum by (job, namespace, service, database, le) (
+                rate(db_query_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # Database query P99 latency
+        - record: job:db_query_duration_seconds:p99
+          expr: |
+            histogram_quantile(0.99,
+              sum by (job, namespace, service, database, le) (
+                rate(db_query_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+    # Cache Recording Rules
+    - name: cache.rules
+      interval: 30s
+      rules:
+        # Cache hit rate
+        - record: job:cache_hit_rate:ratio
+          expr: |
+            sum by (job, namespace, service, cache) (
+              rate(cache_hits_total[5m])
+            )
+            /
+            (
+              sum by (job, namespace, service, cache) (
+                rate(cache_hits_total[5m])
+              )
+              +
+              sum by (job, namespace, service, cache) (
+                rate(cache_misses_total[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # Cache operations rate
+        - record: job:cache_operations:rate5m
+          expr: |
+            sum by (job, namespace, service, cache, operation) (
+              rate(cache_operations_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+    # Message Queue Recording Rules
+    - name: queue.rules
+      interval: 30s
+      rules:
+        # Messages published rate
+        - record: job:mq_messages_published:rate5m
+          expr: |
+            sum by (job, namespace, service, queue) (
+              rate(mq_messages_published_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Messages consumed rate
+        - record: job:mq_messages_consumed:rate5m
+          expr: |
+            sum by (job, namespace, service, queue) (
+              rate(mq_messages_consumed_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Message processing errors
+        - record: job:mq_message_errors:rate5m
+          expr: |
+            sum by (job, namespace, service, queue) (
+              rate(mq_messages_failed_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Message processing latency P99
+        - record: job:mq_message_processing_seconds:p99
+          expr: |
+            histogram_quantile(0.99,
+              sum by (job, namespace, service, queue, le) (
+                rate(mq_message_processing_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # Queue depth/backlog
+        - record: job:mq_queue_depth:current
+          expr: |
+            sum by (job, namespace, service, queue) (
+              mq_queue_messages_ready
+            )
+          labels:
+            recording_rule: "true"
+
+    # Application Health Recording Rules
+    - name: application.health.rules
+      interval: 30s
+      rules:
+        # Application up status
+        - record: job:up:ratio
+          expr: |
+            avg by (job, namespace, service) (up)
+          labels:
+            recording_rule: "true"
+
+        # Application instance count
+        - record: job:instances:count
+          expr: |
+            count by (job, namespace, service) (up == 1)
+          labels:
+            recording_rule: "true"
+
+        # Goroutines count (for Go services)
+        - record: job:go_goroutines:avg
+          expr: |
+            avg by (job, namespace, service) (go_goroutines)
+          labels:
+            recording_rule: "true"
+
+        # GC pause duration (for Go services)
+        - record: job:go_gc_duration_seconds:p99
+          expr: |
+            histogram_quantile(0.99,
+              sum by (job, namespace, service, le) (
+                rate(go_gc_duration_seconds_bucket[5m])
+              )
+            )
+          labels:
+            recording_rule: "true"
+
+        # Process CPU usage
+        - record: job:process_cpu_seconds:rate5m
+          expr: |
+            sum by (job, namespace, service) (
+              rate(process_cpu_seconds_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Process memory usage
+        - record: job:process_resident_memory_bytes:avg
+          expr: |
+            avg by (job, namespace, service) (
+              process_resident_memory_bytes
+            )
+          labels:
+            recording_rule: "true"
+
+    # SLI Recording Rules (Service Level Indicators)
+    - name: sli.rules
+      interval: 30s
+      rules:
+        # Availability SLI (successful requests / total requests)
+        - record: job:sli_availability:ratio
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_requests_total{code!~"5.."}[5m])
+            )
+            /
+            sum by (job, namespace, service) (
+              rate(http_requests_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+            sli: "availability"
+
+        # Latency SLI (requests under threshold / total requests)
+        - record: job:sli_latency:ratio
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_request_duration_seconds_bucket{le="0.3"}[5m])
+            )
+            /
+            sum by (job, namespace, service) (
+              rate(http_request_duration_seconds_count[5m])
+            )
+          labels:
+            recording_rule: "true"
+            sli: "latency"
+
+        # Throughput capacity utilization
+        - record: job:sli_throughput_utilization:ratio
+          expr: |
+            sum by (job, namespace, service) (
+              rate(http_requests_total[5m])
+            )
+            /
+            sum by (job, namespace, service) (
+              http_requests_max_capacity
+            )
+          labels:
+            recording_rule: "true"
+            sli: "throughput"
+
+        # Error budget remaining (assuming 99.9% SLO)
+        - record: job:error_budget_remaining:ratio
+          expr: |
+            1 - (
+              (
+                1 - (
+                  sum by (job, namespace, service) (
+                    rate(http_requests_total{code!~"5.."}[30d])
+                  )
+                  /
+                  sum by (job, namespace, service) (
+                    rate(http_requests_total[30d])
+                  )
+                )
+              )
+              /
+              0.001
+            )
+          labels:
+            recording_rule: "true"
+            sli: "error_budget"

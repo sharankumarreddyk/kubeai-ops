@@ -1,0 +1,338 @@
+# =============================================================================
+# Kube-bench Custom Configuration
+# =============================================================================
+#
+# This ConfigMap contains custom configurations for kube-bench CIS benchmark
+# scanning. It allows you to:
+# - Customize check parameters for your environment
+# - Skip checks that don't apply to your cluster type
+# - Add custom checks specific to your security requirements
+# - Configure scoring and thresholds
+#
+# Configuration files:
+# - config.yaml: Main kube-bench configuration
+# - Custom check definitions
+# - Platform-specific overrides (EKS, GKE, AKS, etc.)
+#
+# Reference: https://github.com/aquasecurity/kube-bench/blob/main/docs/running.md
+# =============================================================================
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kube-bench-custom-config
+  namespace: security-scanning
+  labels:
+    app.kubernetes.io/name: kube-bench
+    app.kubernetes.io/component: configuration
+data:
+  # Main configuration file
+  config.yaml: |
+    ---
+    # Kube-bench configuration
+    # This file customizes how kube-bench runs checks
+
+    ## Controls selection
+    # Uncomment to run specific versions of CIS benchmark
+    # version: "cis-1.8"  # For Kubernetes 1.27+
+    # version: "cis-1.7"  # For Kubernetes 1.25-1.26
+
+    ## Platform detection
+    # Kube-bench auto-detects platform, but you can override:
+    # master:
+    #   defaultconf: /etc/kubernetes/manifests
+    # etcd:
+    #   defaultconf: /etc/kubernetes/manifests/etcd.yaml
+    # node:
+    #   defaultconf: /var/lib/kubelet/config.yaml
+
+    ## Scoring configuration
+    scoring:
+      # Minimum passing score (percentage)
+      minimum_pass_rate: 80
+      # Treat WARN as FAIL for stricter compliance
+      warn_is_fail: false
+
+    ## Output configuration
+    output:
+      # Include remediation steps
+      include_remediation: true
+      # Include test descriptions
+      include_description: true
+      # Color output (disable for logs)
+      color: false
+
+  # Custom checks for additional security requirements
+  custom-checks.yaml: |
+    ---
+    # Custom security checks beyond CIS benchmarks
+    id: custom
+    text: "Custom Security Checks"
+    type: "manual"
+    groups:
+      - id: custom.1
+        text: "Namespace Security"
+        checks:
+          - id: custom.1.1
+            text: "Ensure all namespaces have network policies"
+            type: "manual"
+            remediation: |
+              Create NetworkPolicies for all namespaces to control traffic flow.
+              At minimum, create a default-deny policy:
+
+              apiVersion: networking.k8s.io/v1
+              kind: NetworkPolicy
+              metadata:
+                name: default-deny-all
+              spec:
+                podSelector: {}
+                policyTypes:
+                - Ingress
+                - Egress
+
+          - id: custom.1.2
+            text: "Ensure production namespaces have resource quotas"
+            type: "manual"
+            remediation: |
+              Create ResourceQuotas for all production namespaces to prevent
+              resource exhaustion. Example:
+
+              apiVersion: v1
+              kind: ResourceQuota
+              metadata:
+                name: production-quota
+              spec:
+                hard:
+                  pods: "100"
+                  requests.cpu: "50"
+                  requests.memory: 100Gi
+
+      - id: custom.2
+        text: "Secret Management"
+        checks:
+          - id: custom.2.1
+            text: "Ensure secrets are encrypted at rest"
+            type: "manual"
+            remediation: |
+              Configure encryption at rest for Secrets in the API server:
+              --encryption-provider-config=/etc/kubernetes/encryption-config.yaml
+
+              Use aescbc, aesgcm, or kms provider (not identity).
+
+          - id: custom.2.2
+            text: "Ensure external secret management is used"
+            type: "manual"
+            remediation: |
+              Use external secret management solutions:
+              - HashiCorp Vault with Vault Agent Injector
+              - AWS Secrets Manager with External Secrets Operator
+              - Sealed Secrets for GitOps workflows
+              - Azure Key Vault with CSI driver
+
+      - id: custom.3
+        text: "Image Security"
+        checks:
+          - id: custom.3.1
+            text: "Ensure images are from approved registries"
+            type: "manual"
+            remediation: |
+              Use admission controllers to enforce image sources:
+              - OPA/Gatekeeper constraint
+              - Kyverno policy
+              - Image Policy Webhook
+
+          - id: custom.3.2
+            text: "Ensure images are scanned for vulnerabilities"
+            type: "manual"
+            remediation: |
+              Implement image scanning in CI/CD:
+              - Trivy
+              - Grype
+              - Clair
+              - Snyk
+
+  # Platform-specific configuration for managed Kubernetes
+  eks-config.yaml: |
+    ---
+    # EKS-specific configuration
+    # Use with: kube-bench run --config-dir /etc/kube-bench --config eks-config.yaml
+
+    master:
+      components:
+        - apiserver
+        - controllermanager
+        - scheduler
+
+    node:
+      components:
+        - kubelet
+        - proxy
+
+    # EKS manages these components, skip some checks
+    skipControls:
+      # Skip etcd checks (managed by AWS)
+      - "2.1"
+      - "2.2"
+      - "2.3"
+      - "2.4"
+      - "2.5"
+      - "2.6"
+      - "2.7"
+      # Skip some master checks (managed by AWS)
+      - "1.1.1"
+      - "1.1.2"
+
+  # Platform-specific configuration for GKE
+  gke-config.yaml: |
+    ---
+    # GKE-specific configuration
+    # Use with: kube-bench run --config-dir /etc/kube-bench --config gke-config.yaml
+
+    # GKE Autopilot vs Standard has different requirements
+    gke:
+      mode: "standard"  # or "autopilot"
+
+    # GKE manages control plane
+    skipControls:
+      # Skip all master checks (managed by Google)
+      - "1"
+      # Skip etcd checks (managed by Google)
+      - "2"
+      # Focus on worker node and policy checks
+      # - "4" (Worker nodes - run these)
+      # - "5" (Policies - run these)
+
+  # Platform-specific configuration for AKS
+  aks-config.yaml: |
+    ---
+    # AKS-specific configuration
+    # Use with: kube-bench run --config-dir /etc/kube-bench --config aks-config.yaml
+
+    # AKS manages control plane
+    skipControls:
+      # Skip master component checks
+      - "1.1"
+      - "1.2"
+      - "1.3"
+      - "1.4"
+      # Skip etcd checks
+      - "2"
+
+  # Exemption list for checks that don't apply to your environment
+  exemptions.yaml: |
+    ---
+    # Check exemptions with justification
+    # These checks are deliberately skipped with documented reasons
+
+    exemptions:
+      # Example: If using a service mesh that handles mTLS
+      - id: "5.4.1"
+        reason: "Istio service mesh provides mTLS encryption for all pod-to-pod traffic"
+        approved_by: "security-team"
+        approved_date: "2024-01-15"
+
+      # Example: If using external secret management
+      - id: "5.4.2"
+        reason: "Using HashiCorp Vault for all secret management"
+        approved_by: "security-team"
+        approved_date: "2024-01-15"
+
+  # Remediation priority guide
+  remediation-priority.yaml: |
+    ---
+    # Remediation priority based on risk
+    # Use this to prioritize which failures to address first
+
+    priority:
+      critical:
+        description: "Must fix immediately - high security risk"
+        checks:
+          - "1.2.1"   # API server anonymous auth
+          - "1.2.2"   # API server token auth
+          - "1.2.6"   # API server authorization mode
+          - "4.2.1"   # Kubelet anonymous auth
+          - "4.2.2"   # Kubelet authorization mode
+
+      high:
+        description: "Fix within 7 days - significant security gap"
+        checks:
+          - "1.2.16"  # Audit logging
+          - "1.2.17"  # Audit log path
+          - "1.3.2"   # Controller manager profiling
+          - "5.1.1"   # RBAC cluster-admin
+          - "5.2.2"   # Minimize privileged containers
+
+      medium:
+        description: "Fix within 30 days - recommended hardening"
+        checks:
+          - "1.1.*"   # Control plane file permissions
+          - "4.1.*"   # Worker node file permissions
+          - "5.3.*"   # Network policies
+
+      low:
+        description: "Fix within 90 days - defense in depth"
+        checks:
+          - "1.2.20"  # Profiling disabled
+          - "3.2.1"   # Audit logging config
+
+  # Script for processing kube-bench results
+  process-results.sh: |
+    #!/bin/bash
+    # Process kube-bench JSON output for reporting
+
+    set -e
+
+    INPUT_FILE="${1:-/results/latest.json}"
+    OUTPUT_DIR="${2:-/results/processed}"
+
+    mkdir -p "$OUTPUT_DIR"
+
+    # Extract summary
+    jq -r '.Totals' "$INPUT_FILE" > "$OUTPUT_DIR/summary.json"
+
+    # Extract failures only
+    jq '[.Controls[].Groups[].Checks[] | select(.State == "FAIL")]' \
+      "$INPUT_FILE" > "$OUTPUT_DIR/failures.json"
+
+    # Extract warnings
+    jq '[.Controls[].Groups[].Checks[] | select(.State == "WARN")]' \
+      "$INPUT_FILE" > "$OUTPUT_DIR/warnings.json"
+
+    # Generate HTML report
+    cat > "$OUTPUT_DIR/report.html" << 'HTMLEOF'
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>Kube-bench CIS Benchmark Report</title>
+      <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .summary { background: #f5f5f5; padding: 15px; border-radius: 5px; }
+        .pass { color: green; }
+        .fail { color: red; }
+        .warn { color: orange; }
+        table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background-color: #4CAF50; color: white; }
+      </style>
+    </head>
+    <body>
+      <h1>CIS Kubernetes Benchmark Report</h1>
+      <div class="summary">
+        <h2>Summary</h2>
+        <p>Generated: <span id="timestamp"></span></p>
+        <p class="pass">Passed: <span id="pass"></span></p>
+        <p class="fail">Failed: <span id="fail"></span></p>
+        <p class="warn">Warnings: <span id="warn"></span></p>
+      </div>
+      <h2>Failed Checks</h2>
+      <div id="failures"></div>
+      <script>
+        // JavaScript to populate from JSON files
+        document.getElementById('timestamp').textContent = new Date().toISOString();
+      </script>
+    </body>
+    </html>
+    HTMLEOF
+
+    echo "Results processed to $OUTPUT_DIR"

@@ -1,0 +1,361 @@
+# =============================================================================
+# Restricted Security Context Template
+# =============================================================================
+#
+# This file provides templates for applying the most restrictive security
+# context to Kubernetes pods and containers. These settings align with the
+# "restricted" Pod Security Standard (PSS).
+#
+# Security controls applied:
+# - runAsNonRoot: true         - Container must run as non-root user
+# - readOnlyRootFilesystem: true - Root filesystem is read-only
+# - allowPrivilegeEscalation: false - Cannot gain more privileges
+# - capabilities: drop: [ALL]   - All Linux capabilities dropped
+# - seccompProfile: RuntimeDefault - Default seccomp profile applied
+#
+# When to use:
+# - Production workloads
+# - Applications handling sensitive data
+# - Multi-tenant environments
+# - Compliance-required deployments (PCI-DSS, HIPAA, SOC2)
+#
+# Reference: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+# =============================================================================
+
+---
+# Example Deployment with restricted security context
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: restricted-app
+  namespace: restricted-workloads
+  labels:
+    app.kubernetes.io/name: restricted-app
+    app.kubernetes.io/component: application
+    security-profile: restricted
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: restricted-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: restricted-app
+        security-profile: restricted
+      annotations:
+        # Document security posture
+        security.kubernetes.io/profile: "restricted"
+        security.kubernetes.io/reviewed-by: "security-team"
+        security.kubernetes.io/review-date: "2024-01-15"
+    spec:
+      # =======================================================================
+      # POD-LEVEL SECURITY CONTEXT
+      # These settings apply to all containers in the pod
+      # =======================================================================
+      securityContext:
+        # Run all containers as non-root user
+        runAsNonRoot: true
+        # Specify user ID (use application-specific UID)
+        runAsUser: 1000
+        # Specify group ID
+        runAsGroup: 1000
+        # Filesystem group for volume mounts
+        fsGroup: 1000
+        # Set ownership of mounted volumes
+        fsGroupChangePolicy: OnRootMismatch
+        # Apply seccomp profile to all containers
+        seccompProfile:
+          type: RuntimeDefault
+        # Supplemental groups if needed
+        supplementalGroups: [1000]
+
+      # Service account configuration
+      serviceAccountName: restricted-app
+      automountServiceAccountToken: false  # Don't mount SA token unless needed
+
+      # =======================================================================
+      # CONTAINER-LEVEL SECURITY CONTEXT
+      # These settings can override pod-level settings per container
+      # =======================================================================
+      containers:
+        - name: app
+          image: myregistry/myapp:v1.0.0
+          imagePullPolicy: Always  # Always pull to ensure latest security patches
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          securityContext:
+            # ================================================================
+            # REQUIRED for restricted profile
+            # ================================================================
+
+            # Must run as non-root
+            runAsNonRoot: true
+            # Specific user ID (non-root)
+            runAsUser: 1000
+            runAsGroup: 1000
+
+            # Prevent privilege escalation via setuid/setgid binaries
+            allowPrivilegeEscalation: false
+
+            # Drop ALL Linux capabilities
+            # No capabilities are added back
+            capabilities:
+              drop:
+                - ALL
+              # add: []  # No capabilities added
+
+            # Make root filesystem read-only
+            # Application must write only to mounted volumes
+            readOnlyRootFilesystem: true
+
+            # Seccomp profile (required for restricted)
+            seccompProfile:
+              type: RuntimeDefault
+
+            # ================================================================
+            # OPTIONAL but recommended
+            # ================================================================
+
+            # Don't run as privileged container (default is false)
+            privileged: false
+
+            # Disable proc mount (only used by special containers)
+            procMount: Default
+
+          # Resource limits (required for LimitRange compliance)
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+
+          # Volumes for writable directories
+          volumeMounts:
+            # Temporary storage (required since rootfs is read-only)
+            - name: tmp
+              mountPath: /tmp
+            # Cache directory
+            - name: cache
+              mountPath: /app/cache
+            # Logs (if not using stdout/stderr)
+            - name: logs
+              mountPath: /var/log/app
+
+          # Health probes
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+
+          # Environment variables (use secrets/configmaps, not hardcoded)
+          env:
+            - name: APP_ENV
+              value: production
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secrets
+
+      # Init containers also need security context
+      initContainers:
+        - name: init
+          image: myregistry/init:v1.0.0
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+
+      # Volumes for writable directories
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 100Mi
+        - name: cache
+          emptyDir:
+            sizeLimit: 500Mi
+        - name: logs
+          emptyDir:
+            sizeLimit: 200Mi
+
+      # Scheduling constraints
+      nodeSelector:
+        kubernetes.io/os: linux
+      # Spread across nodes for HA
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: restricted-app
+
+---
+# ServiceAccount with minimal permissions
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: restricted-app
+  namespace: restricted-workloads
+  labels:
+    app.kubernetes.io/name: restricted-app
+  annotations:
+    description: "Service account for restricted-app with minimal permissions"
+# Explicitly don't auto-mount API token
+automountServiceAccountToken: false
+
+---
+# Example Pod template (for direct pod creation or CronJobs)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: restricted-pod-template
+  namespace: restricted-workloads
+  labels:
+    security-profile: restricted
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccountName: restricted-app
+  automountServiceAccountToken: false
+  containers:
+    - name: app
+      image: myregistry/myapp:v1.0.0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        readOnlyRootFilesystem: true
+        seccompProfile:
+          type: RuntimeDefault
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir: {}
+
+---
+# ConfigMap documenting the restricted security context requirements
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: restricted-security-context-reference
+  namespace: restricted-workloads
+  labels:
+    app.kubernetes.io/name: security-reference
+    app.kubernetes.io/component: documentation
+data:
+  requirements.md: |
+    # Restricted Security Context Requirements
+
+    ## Mandatory Settings (PSS Restricted)
+
+    ### Pod Level
+    - `securityContext.runAsNonRoot: true`
+    - `securityContext.seccompProfile.type: RuntimeDefault` or `Localhost`
+
+    ### Container Level
+    - `securityContext.runAsNonRoot: true`
+    - `securityContext.allowPrivilegeEscalation: false`
+    - `securityContext.capabilities.drop: [ALL]`
+    - `securityContext.seccompProfile.type: RuntimeDefault` or `Localhost`
+
+    ## Recommended Settings
+    - `securityContext.readOnlyRootFilesystem: true`
+    - `securityContext.runAsUser: <non-zero UID>`
+    - `securityContext.runAsGroup: <non-zero GID>`
+    - `automountServiceAccountToken: false`
+
+    ## Prohibited Settings
+    - `securityContext.privileged: true`
+    - `hostNetwork: true`
+    - `hostPID: true`
+    - `hostIPC: true`
+    - `hostPath` volumes (use PVC instead)
+    - Adding capabilities (except NET_BIND_SERVICE in some cases)
+
+  checklist.yaml: |
+    # Pre-deployment security checklist
+    checklist:
+      - name: "Non-root user"
+        check: "runAsNonRoot: true at pod and container level"
+        required: true
+
+      - name: "Privilege escalation"
+        check: "allowPrivilegeEscalation: false"
+        required: true
+
+      - name: "Capabilities dropped"
+        check: "capabilities.drop includes ALL"
+        required: true
+
+      - name: "Seccomp profile"
+        check: "seccompProfile.type is RuntimeDefault or Localhost"
+        required: true
+
+      - name: "Read-only filesystem"
+        check: "readOnlyRootFilesystem: true with emptyDir for temp"
+        required: false
+        recommended: true
+
+      - name: "Resource limits"
+        check: "CPU and memory limits are set"
+        required: false
+        recommended: true
+
+      - name: "Service account"
+        check: "Custom SA with automountServiceAccountToken: false"
+        required: false
+        recommended: true
+
+      - name: "Image pull policy"
+        check: "imagePullPolicy: Always for production"
+        required: false
+        recommended: true

@@ -1,0 +1,68 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: notification-service-dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: application
+    environment: dev
+    team: notifications
+  annotations:
+    argocd.argoproj.io/sync-wave: "30"
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: dev-deployments
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: dev-alerts
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: applications
+
+  source:
+    repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+    targetRevision: HEAD
+    path: services/notification-service/kubernetes/overlays/dev
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: dev
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+      - Validate=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: ''
+      kind: Service
+      jsonPointers:
+        - /spec/clusterIP
+        - /spec/clusterIPs
+
+  revisionHistoryLimit: 10
+
+  info:
+    - name: Environment
+      value: Development
+    - name: Team
+      value: Notifications
+    - name: Slack Channel
+      value: '#dev-deployments'

@@ -1,0 +1,233 @@
+---
+# AI Incident Agent RBAC Configuration
+# Cluster-wide permissions for incident analysis and remediation
+
+# ClusterRole for reading cluster-wide resources
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/instance: ai-incident-agent
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/managed-by: argocd
+  annotations:
+    description: "ClusterRole for AI Incident Agent - allows reading and remediating resources"
+rules:
+  # Pod operations - for analysis and remediation
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+
+  # Pod logs - for incident analysis
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+
+  # Pod exec - for diagnostics (restricted)
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+
+  # Deployments - for scaling and rollback
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # Deployments scale - for scaling operations
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "patch", "update"]
+
+  # ReplicaSets - for analysis
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+
+  # StatefulSets - for analysis and remediation
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # DaemonSets - for analysis
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["get", "list", "watch"]
+
+  # Nodes - for analysis and cordoning/draining
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "patch"]
+
+  # Events - for incident correlation
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch", "create"]
+
+  # Services - for analysis
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch"]
+
+  # Endpoints - for analysis
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get", "list", "watch"]
+
+  # ConfigMaps - for analysis (read-only)
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+
+  # Namespaces - for analysis
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+
+  # PersistentVolumeClaims - for storage analysis
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+
+  # PersistentVolumes - for storage analysis
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch"]
+
+  # ResourceQuotas - for capacity analysis
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["get", "list", "watch"]
+
+  # LimitRanges - for capacity analysis
+  - apiGroups: [""]
+    resources: ["limitranges"]
+    verbs: ["get", "list", "watch"]
+
+  # HorizontalPodAutoscalers - for scaling analysis
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+
+  # Ingresses - for network analysis
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch"]
+
+  # NetworkPolicies - for network analysis
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+
+  # Jobs - for batch job analysis
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "delete"]
+
+  # CronJobs - for scheduled job analysis
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list", "watch"]
+
+  # Metrics - for resource usage analysis
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
+
+  # Custom metrics - for custom metric analysis
+  - apiGroups: ["custom.metrics.k8s.io"]
+    resources: ["*"]
+    verbs: ["get", "list"]
+
+  # Leases - for leader election
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+# ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/instance: ai-incident-agent
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/managed-by: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ai-incident-agent
+subjects:
+  - kind: ServiceAccount
+    name: ai-incident-agent
+    namespace: ai-incident-agent
+---
+# Role for namespace-specific operations (in ai-incident-agent namespace)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ai-incident-agent-namespace
+  namespace: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/component: rbac
+rules:
+  # Secrets - for reading own secrets
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]
+
+  # ConfigMaps - for own namespace
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+
+  # Pods - full control in own namespace
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+
+  # Events - for creating incident events
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch", "create", "patch"]
+---
+# RoleBinding for namespace-specific operations
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ai-incident-agent-namespace
+  namespace: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/component: rbac
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ai-incident-agent-namespace
+subjects:
+  - kind: ServiceAccount
+    name: ai-incident-agent
+    namespace: ai-incident-agent
+---
+# Aggregated ClusterRole for view permissions (optional - for read-only users)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ai-incident-agent-view
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/component: rbac
+    # Aggregate to view role
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  # Allow viewing AI agent incidents
+  - apiGroups: ["ai-incident-agent.example.com"]
+    resources: ["incidents", "remediations", "analyses"]
+    verbs: ["get", "list", "watch"]

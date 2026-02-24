@@ -1,0 +1,184 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: grafana
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: observability
+    tier: monitoring
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: platform-deployments
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: platform-alerts
+    notifications.argoproj.io/subscribe.on-health-degraded.slack: platform-alerts
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: observability
+
+  source:
+    repoURL: https://grafana.github.io/helm-charts
+    chart: grafana
+    targetRevision: 7.0.19
+    helm:
+      releaseName: grafana
+      values: |
+        fullnameOverride: grafana
+
+        replicas: 2
+
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+        persistence:
+          enabled: true
+          size: 10Gi
+          accessModes:
+            - ReadWriteOnce
+
+        admin:
+          existingSecret: grafana-admin-credentials
+          userKey: admin-user
+          passwordKey: admin-password
+
+        env:
+          GF_EXPLORE_ENABLED: true
+          GF_PANELS_DISABLE_SANITIZE_HTML: true
+          GF_SECURITY_ALLOW_EMBEDDING: true
+
+        grafana.ini:
+          server:
+            domain: grafana.example.com
+            root_url: https://grafana.example.com
+          auth:
+            disable_login_form: false
+          auth.generic_oauth:
+            enabled: true
+            name: OAuth
+            allow_sign_up: true
+            scopes: openid profile email groups
+          users:
+            auto_assign_org: true
+            auto_assign_org_role: Viewer
+          log:
+            mode: console
+            level: info
+
+        datasources:
+          datasources.yaml:
+            apiVersion: 1
+            datasources:
+              - name: Prometheus
+                type: prometheus
+                url: http://prometheus-prometheus:9090
+                access: proxy
+                isDefault: true
+                jsonData:
+                  timeInterval: 15s
+              - name: Loki
+                type: loki
+                url: http://loki:3100
+                access: proxy
+                jsonData:
+                  maxLines: 1000
+              - name: Alertmanager
+                type: alertmanager
+                url: http://prometheus-alertmanager:9093
+                access: proxy
+                jsonData:
+                  implementation: prometheus
+
+        dashboardProviders:
+          dashboardproviders.yaml:
+            apiVersion: 1
+            providers:
+              - name: default
+                orgId: 1
+                folder: ''
+                type: file
+                disableDeletion: false
+                editable: true
+                options:
+                  path: /var/lib/grafana/dashboards/default
+
+        dashboards:
+          default:
+            kubernetes-cluster:
+              gnetId: 7249
+              revision: 1
+              datasource: Prometheus
+            node-exporter:
+              gnetId: 1860
+              revision: 27
+              datasource: Prometheus
+            nginx-ingress:
+              gnetId: 9614
+              revision: 1
+              datasource: Prometheus
+
+        sidecar:
+          dashboards:
+            enabled: true
+            label: grafana_dashboard
+            labelValue: "1"
+            folder: /var/lib/grafana/dashboards
+          datasources:
+            enabled: true
+            label: grafana_datasource
+            labelValue: "1"
+
+        serviceMonitor:
+          enabled: true
+          namespace: monitoring
+
+        ingress:
+          enabled: true
+          ingressClassName: nginx
+          annotations:
+            cert-manager.io/cluster-issuer: letsencrypt-prod
+          hosts:
+            - grafana.example.com
+          tls:
+            - secretName: grafana-tls
+              hosts:
+                - grafana.example.com
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+
+  ignoreDifferences:
+    - group: ''
+      kind: Secret
+      jsonPointers:
+        - /data
+
+  revisionHistoryLimit: 5
+
+  info:
+    - name: Component
+      value: Grafana Dashboards
+    - name: Documentation
+      value: 'https://grafana.com/docs/grafana/latest/'

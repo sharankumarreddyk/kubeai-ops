@@ -1,0 +1,166 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: services
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: services-appset
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: applicationset
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  # Matrix generator: services x environments
+  generators:
+    - matrix:
+        generators:
+          # First generator: List of services
+          - list:
+              elements:
+                - service: api-gateway
+                  team: platform
+                  syncWave: "10"
+                  healthCheckPath: /health
+                  port: "8080"
+                - service: order-service
+                  team: orders
+                  syncWave: "20"
+                  healthCheckPath: /api/health
+                  port: "8081"
+                - service: notification-service
+                  team: notifications
+                  syncWave: "30"
+                  healthCheckPath: /health
+                  port: "8082"
+
+          # Second generator: List of environments
+          - list:
+              elements:
+                - environment: dev
+                  targetRevision: HEAD
+                  autoSync: "true"
+                  prune: "true"
+                  selfHeal: "true"
+                  namespace: dev
+                  cluster: https://kubernetes.default.svc
+                - environment: staging
+                  targetRevision: HEAD
+                  autoSync: "true"
+                  prune: "true"
+                  selfHeal: "true"
+                  namespace: staging
+                  cluster: https://kubernetes.default.svc
+                - environment: prod
+                  targetRevision: main
+                  autoSync: "false"
+                  prune: "false"
+                  selfHeal: "false"
+                  namespace: prod
+                  cluster: https://kubernetes.default.svc
+
+  # Progressive rollout strategy
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - dev
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - staging
+          maxUpdate: 1
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - prod
+          maxUpdate: 1
+
+  # Application template
+  template:
+    metadata:
+      name: '{{service}}-{{environment}}'
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: '{{service}}'
+        app.kubernetes.io/part-of: gitops-platform
+        app.kubernetes.io/component: application
+        app.kubernetes.io/managed-by: applicationset
+        environment: '{{environment}}'
+        team: '{{team}}'
+      annotations:
+        argocd.argoproj.io/sync-wave: '{{syncWave}}'
+        notifications.argoproj.io/subscribe.on-sync-succeeded.slack: '{{environment}}-deployments'
+        notifications.argoproj.io/subscribe.on-sync-failed.slack: '{{environment}}-alerts'
+        notifications.argoproj.io/subscribe.on-health-degraded.slack: '{{environment}}-alerts'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: applications
+
+      source:
+        repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+        targetRevision: '{{targetRevision}}'
+        path: 'kubernetes/overlays/{{environment}}'
+
+      destination:
+        server: '{{cluster}}'
+        namespace: '{{namespace}}'
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - PruneLast=true
+          - ApplyOutOfSyncOnly=true
+          - Validate=true
+          - RespectIgnoreDifferences=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+
+      ignoreDifferences:
+        - group: apps
+          kind: Deployment
+          jsonPointers:
+            - /spec/replicas
+        - group: ''
+          kind: Service
+          jsonPointers:
+            - /spec/clusterIP
+            - /spec/clusterIPs
+
+      revisionHistoryLimit: 10
+
+      info:
+        - name: Service
+          value: '{{service}}'
+        - name: Environment
+          value: '{{environment}}'
+        - name: Team
+          value: '{{team}}'
+
+  # Sync policy for the ApplicationSet itself
+  syncPolicy:
+    preserveResourcesOnDeletion: false
+
+  # Go template mode for advanced templating
+  goTemplate: false
+
+  # Ignore application differences
+  ignoreApplicationDifferences:
+    - jsonPointers:
+        - /spec/syncPolicy/automated

@@ -1,0 +1,406 @@
+# =============================================================================
+# Baseline Security Context Template
+# =============================================================================
+#
+# This file provides templates for applying baseline security context to
+# Kubernetes pods and containers. These settings align with the "baseline"
+# Pod Security Standard (PSS).
+#
+# The baseline profile is less restrictive than "restricted" and is intended
+# for workloads that need more flexibility while still preventing known
+# privilege escalations.
+#
+# Key differences from restricted:
+# - Can run as root (not recommended but allowed)
+# - Can use some capabilities (within limits)
+# - Root filesystem can be writable
+# - Seccomp profile is optional
+#
+# Still prohibited (baseline enforces these):
+# - Privileged containers
+# - Host namespaces (hostNetwork, hostPID, hostIPC)
+# - Adding dangerous capabilities (NET_ADMIN, SYS_ADMIN, etc.)
+# - Certain hostPath mounts
+#
+# When to use:
+# - Development/staging environments
+# - Legacy applications being migrated
+# - Applications that need to write to root filesystem
+# - Non-critical internal tools
+#
+# Reference: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+# =============================================================================
+
+---
+# Example Deployment with baseline security context
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: baseline-app
+  namespace: baseline-workloads
+  labels:
+    app.kubernetes.io/name: baseline-app
+    app.kubernetes.io/component: application
+    security-profile: baseline
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: baseline-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: baseline-app
+        security-profile: baseline
+      annotations:
+        # Document security posture
+        security.kubernetes.io/profile: "baseline"
+        security.kubernetes.io/notes: "Using baseline due to legacy app requirements"
+    spec:
+      # =======================================================================
+      # POD-LEVEL SECURITY CONTEXT
+      # Baseline allows more flexibility than restricted
+      # =======================================================================
+      securityContext:
+        # Running as root is ALLOWED in baseline but NOT RECOMMENDED
+        # Uncomment these for better security even in baseline profile:
+        # runAsNonRoot: true
+        # runAsUser: 1000
+        # runAsGroup: 1000
+
+        # Filesystem group for volume mounts
+        fsGroup: 1000
+
+        # Seccomp is OPTIONAL in baseline but recommended
+        seccompProfile:
+          type: RuntimeDefault
+
+      serviceAccountName: baseline-app
+      # Consider disabling if not needed
+      automountServiceAccountToken: true
+
+      # =======================================================================
+      # CONTAINER-LEVEL SECURITY CONTEXT
+      # More permissive than restricted profile
+      # =======================================================================
+      containers:
+        - name: app
+          image: myregistry/legacy-app:v1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          securityContext:
+            # ================================================================
+            # BASELINE allows running as root (not recommended)
+            # Set these if your app supports non-root:
+            # ================================================================
+            # runAsNonRoot: true
+            # runAsUser: 1000
+
+            # ================================================================
+            # RECOMMENDED for baseline
+            # These improve security without breaking most apps
+            # ================================================================
+
+            # Prevent privilege escalation (recommended even in baseline)
+            allowPrivilegeEscalation: false
+
+            # Drop capabilities you don't need
+            # Baseline allows keeping some capabilities
+            capabilities:
+              drop:
+                - ALL
+              # Add back only what's needed
+              add:
+                - NET_BIND_SERVICE  # If binding to port < 1024
+
+            # ================================================================
+            # BASELINE allows writable root filesystem
+            # Set to true if your app can handle it
+            # ================================================================
+            readOnlyRootFilesystem: false
+
+            # ================================================================
+            # PROHIBITED even in baseline
+            # These would fail admission
+            # ================================================================
+            privileged: false  # Must be false or unset
+
+            # Seccomp profile (optional but recommended)
+            seccompProfile:
+              type: RuntimeDefault
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1
+              memory: 1Gi
+
+          volumeMounts:
+            # Application can write to root filesystem
+            # But still good to use volumes for persistence
+            - name: data
+              mountPath: /app/data
+            - name: logs
+              mountPath: /var/log/app
+
+          env:
+            - name: APP_ENV
+              value: staging
+          envFrom:
+            - configMapRef:
+                name: baseline-app-config
+
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: baseline-app-data
+        - name: logs
+          emptyDir:
+            sizeLimit: 1Gi
+
+      nodeSelector:
+        kubernetes.io/os: linux
+
+---
+# Alternative: Baseline container that runs as root (legacy compatibility)
+# Use this template for apps that genuinely can't run as non-root
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: baseline-legacy-app
+  namespace: baseline-workloads
+  labels:
+    app.kubernetes.io/name: baseline-legacy-app
+    security-profile: baseline
+    legacy-compatibility: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: baseline-legacy-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: baseline-legacy-app
+        security-profile: baseline
+      annotations:
+        security.kubernetes.io/profile: "baseline"
+        security.kubernetes.io/exception: "Running as root required for legacy app"
+        security.kubernetes.io/exception-approved-by: "security-team"
+        security.kubernetes.io/exception-expiry: "2024-06-30"
+    spec:
+      securityContext:
+        # Root is allowed in baseline
+        # Document why this is necessary
+        fsGroup: 0
+        # Still use seccomp for defense in depth
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: legacy
+          image: myregistry/legacy-requires-root:v1.0.0
+          securityContext:
+            # Running as root (baseline allows this)
+            runAsUser: 0
+            runAsGroup: 0
+
+            # STILL prevent privilege escalation
+            allowPrivilegeEscalation: false
+
+            # Drop unnecessary capabilities even when running as root
+            capabilities:
+              drop:
+                - SYS_ADMIN
+                - NET_ADMIN
+                - SYS_PTRACE
+                - SYS_MODULE
+              # Keep only what's needed
+              add:
+                - CHOWN
+                - DAC_OVERRIDE
+                - FOWNER
+                - SETGID
+                - SETUID
+
+            # Writable filesystem (common requirement for legacy apps)
+            readOnlyRootFilesystem: false
+
+            # NEVER set privileged: true
+            privileged: false
+
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 2
+              memory: 2Gi
+
+---
+# Baseline container with specific capabilities
+# Use when you need specific Linux capabilities
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: baseline-with-capabilities
+  namespace: baseline-workloads
+  labels:
+    app.kubernetes.io/name: baseline-with-capabilities
+    security-profile: baseline
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: baseline-with-capabilities
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: baseline-with-capabilities
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: myregistry/app-needs-capabilities:v1.0.0
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+              add:
+                # Only add capabilities you actually need
+                # Document why each is required
+
+                # NET_BIND_SERVICE: Bind to ports below 1024
+                - NET_BIND_SERVICE
+
+                # CHOWN: Change file ownership (if needed)
+                # - CHOWN
+
+                # SETGID/SETUID: Change process user/group
+                # - SETGID
+                # - SETUID
+
+                # DAC_OVERRIDE: Bypass file permission checks
+                # WARNING: Powerful capability, avoid if possible
+                # - DAC_OVERRIDE
+
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: tmp
+          emptyDir: {}
+
+---
+# ServiceAccount for baseline apps
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: baseline-app
+  namespace: baseline-workloads
+  labels:
+    app.kubernetes.io/name: baseline-app
+
+---
+# ConfigMap documenting baseline vs restricted
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: baseline-security-context-reference
+  namespace: baseline-workloads
+  labels:
+    app.kubernetes.io/name: security-reference
+data:
+  baseline-vs-restricted.md: |
+    # Baseline vs Restricted Security Profiles
+
+    ## What Baseline Allows (that Restricted Prohibits)
+
+    | Setting | Baseline | Restricted |
+    |---------|----------|------------|
+    | Run as root | Allowed | Prohibited |
+    | Writable root FS | Allowed | Must be read-only |
+    | Some capabilities | Allowed | Must drop ALL |
+    | Seccomp profile | Optional | Required |
+
+    ## What Both Prohibit
+
+    | Setting | Baseline | Restricted |
+    |---------|----------|------------|
+    | Privileged containers | Prohibited | Prohibited |
+    | hostNetwork | Prohibited | Prohibited |
+    | hostPID | Prohibited | Prohibited |
+    | hostIPC | Prohibited | Prohibited |
+    | Dangerous capabilities | Prohibited | Prohibited |
+
+    ## Capabilities Reference
+
+    ### Allowed in Baseline (with caution)
+    - NET_BIND_SERVICE: Bind to ports < 1024
+    - CHOWN: Change file ownership
+    - DAC_OVERRIDE: Bypass file permissions
+    - FOWNER: Bypass ownership checks
+    - SETGID: Set group ID
+    - SETUID: Set user ID
+    - KILL: Send signals
+
+    ### Prohibited in Baseline
+    - NET_ADMIN: Network administration
+    - SYS_ADMIN: Various admin operations
+    - SYS_PTRACE: Debug processes
+    - SYS_MODULE: Load kernel modules
+    - SYS_RAWIO: Raw I/O access
+    - SYS_BOOT: Reboot system
+
+  migration-guide.md: |
+    # Migrating from Baseline to Restricted
+
+    ## Step 1: Identify Root Requirements
+    Check if your app truly needs to run as root:
+    ```bash
+    kubectl exec -it <pod> -- whoami
+    kubectl exec -it <pod> -- id
+    ```
+
+    ## Step 2: Test Non-Root
+    Build/run container with non-root user:
+    ```dockerfile
+    FROM base-image
+    RUN useradd -r -u 1000 appuser
+    USER appuser
+    ```
+
+    ## Step 3: Make Filesystem Read-Only
+    - Identify write locations
+    - Mount emptyDir volumes for temp/cache
+    - Use PVC for persistent data
+
+    ## Step 4: Drop All Capabilities
+    Test with `capabilities.drop: [ALL]`
+    Add back only what fails.
+
+    ## Step 5: Enable Seccomp
+    Add `seccompProfile.type: RuntimeDefault`
+
+    ## Step 6: Test in Restricted Namespace
+    Deploy to a restricted namespace and verify.

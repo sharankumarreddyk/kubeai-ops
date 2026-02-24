@@ -1,0 +1,68 @@
+{
+  "root_container_exceptions": [
+    {
+      "name": "node-exporter",
+      "namespace": "monitoring",
+      "reason": "Requires root for host metrics collection"
+    },
+    {
+      "name": "fluent-bit",
+      "namespace": "logging",
+      "reason": "Requires root for log file access"
+    }
+  ],
+  "privilege_escalation_exceptions": [
+    {
+      "name": "istio-init",
+      "namespace": "istio-system",
+      "reason": "Requires privilege escalation for iptables rules"
+    }
+  ],
+  "host_network_exceptions": [
+    {
+      "name": "node-exporter",
+      "namespace": "monitoring",
+      "reason": "Requires host network for node metrics"
+    },
+    {
+      "name": "calico-node",
+      "namespace": "kube-system",
+      "reason": "CNI requires host network access"
+    },
+    {
+      "name": "aws-node",
+      "namespace": "kube-system",
+      "reason": "AWS VPC CNI requires host network"
+    }
+  ],
+  "read_only_filesystem_exceptions": [
+    {
+      "name": "nginx-ingress-controller",
+      "namespace": "ingress-nginx",
+      "reason": "Requires writable filesystem for cache"
+    }
+  ],
+  "latest_tag_exceptions": [],
+  "resource_limits_exceptions": [],
+  "liveness_probe_exceptions": [
+    {
+      "name": "job-runner",
+      "reason": "Short-lived job containers do not need probes"
+    }
+  ],
+  "approved_registry_exceptions": [
+    {
+      "name": "debug-pod",
+      "namespace": "default",
+      "reason": "Debug pods may use arbitrary images"
+    }
+  ],
+  "terraform_exceptions": {
+    "s3_encryption": [],
+    "rds_encryption": [],
+    "public_s3": [],
+    "vpc_flow_logs": [],
+    "eks_encryption": [],
+    "iam_star_permissions": []
+  }
+}

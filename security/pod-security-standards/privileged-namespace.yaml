@@ -1,0 +1,184 @@
+# =============================================================================
+# Pod Security Standards - Privileged Namespace Configuration
+# =============================================================================
+#
+# WARNING: This configuration should be used SPARINGLY and only for system
+# components that genuinely require privileged access.
+#
+# The "privileged" Pod Security Standard is completely unrestricted and allows
+# all possible privilege escalations. It should only be used for:
+#   - System-level infrastructure components (CNI, CSI drivers)
+#   - Security scanning tools (container scanning, vulnerability assessment)
+#   - Monitoring agents that need host-level access
+#   - Log collectors that need to access host logs
+#
+# This namespace STILL includes:
+#   - Audit logging at restricted level to track what's running
+#   - Resource quotas to prevent resource exhaustion
+#   - NetworkPolicies where applicable
+#
+# Reference: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+# =============================================================================
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: privileged-system
+  labels:
+    # Privileged policy - no restrictions
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+
+    # IMPORTANT: Still audit at restricted level to track privileged workloads
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+
+    # Warn at restricted level for visibility
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+
+    # Custom labels for identification
+    security-level: privileged
+    environment: system
+    requires-approval: "true"
+  annotations:
+    description: |
+      PRIVILEGED NAMESPACE - Use with extreme caution!
+      Only for system components requiring elevated privileges.
+      All deployments must be approved by security team.
+    security-policy: |
+      This namespace allows:
+      - Privileged containers
+      - Host namespaces (network, PID, IPC)
+      - All capabilities
+      - HostPath volumes
+      - Running as root
+
+      REQUIRED CONTROLS:
+      - All deployments must be approved by security team
+      - Workloads must be scanned for vulnerabilities
+      - Access is logged and audited
+      - Regular review of running workloads
+    approved-workloads: |
+      - kube-bench (CIS benchmark scanning)
+      - node-exporter (metrics collection)
+      - fluentd/fluent-bit (log collection)
+      - calico-node (CNI)
+      - csi-node-driver (storage)
+
+---
+# Strict ResourceQuota - limit what can run in privileged namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: privileged-resource-quota
+  namespace: privileged-system
+spec:
+  hard:
+    # Strictly limit number of pods
+    pods: "20"
+    # Limit compute resources
+    requests.cpu: "10"
+    requests.memory: 20Gi
+    limits.cpu: "20"
+    limits.memory: 40Gi
+    # Limit storage
+    persistentvolumeclaims: "10"
+    requests.storage: 50Gi
+    # Limit services
+    services: "10"
+    services.loadbalancers: "1"
+    services.nodeports: "2"
+
+---
+# LimitRange for privileged namespace
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: privileged-limit-range
+  namespace: privileged-system
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "500m"
+        memory: 512Mi
+      defaultRequest:
+        cpu: "100m"
+        memory: 128Mi
+      max:
+        cpu: "4"
+        memory: 8Gi
+      min:
+        cpu: "50m"
+        memory: 64Mi
+
+---
+# RBAC: Create a ClusterRole for privileged namespace management
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: privileged-namespace-admin
+  labels:
+    security-level: privileged
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["privileged-system"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "pods/status"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["daemonsets", "deployments", "statefulsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+---
+# RoleBinding for privileged namespace (bind to specific group)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: privileged-namespace-admin-binding
+  namespace: privileged-system
+subjects:
+  - kind: Group
+    name: security-team
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: ClusterRole
+  name: privileged-namespace-admin
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# Audit Policy - ensure all actions in privileged namespace are logged
+# NOTE: This would be applied at the API server level
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: privileged-audit-policy
+  namespace: privileged-system
+data:
+  audit-policy.yaml: |
+    # Audit policy for privileged namespace
+    # This is a reference - actual policy must be configured on API server
+    apiVersion: audit.k8s.io/v1
+    kind: Policy
+    rules:
+      # Log all actions in privileged-system namespace at RequestResponse level
+      - level: RequestResponse
+        namespaces: ["privileged-system"]
+        verbs: ["create", "update", "patch", "delete"]
+        resources:
+          - group: ""
+            resources: ["pods", "pods/exec", "pods/portforward", "secrets", "configmaps"]
+          - group: "apps"
+            resources: ["deployments", "daemonsets", "statefulsets", "replicasets"]
+
+      # Log all exec/attach commands
+      - level: RequestResponse
+        namespaces: ["privileged-system"]
+        verbs: ["create"]
+        resources:
+          - group: ""
+            resources: ["pods/exec", "pods/attach"]

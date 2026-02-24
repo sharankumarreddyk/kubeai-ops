@@ -1,0 +1,47 @@
+# Kustomization for Security Policies
+# Aggregates all network policies and RBAC configurations
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: security-policies
+  labels:
+    app.kubernetes.io/name: security
+    app.kubernetes.io/component: security-policies
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Security policies including Network Policies and RBAC"
+
+# Common labels applied to all resources
+commonLabels:
+  app.kubernetes.io/managed-by: kustomize
+  app.kubernetes.io/part-of: gitops-platform
+  security.kubernetes.io/managed: "true"
+
+# Common annotations
+commonAnnotations:
+  security.kubernetes.io/last-reviewed: "2024-01-01"
+  security.kubernetes.io/policy-version: "1.0.0"
+
+# Network Policies
+resources:
+  # Default deny policy (apply first)
+  - network-policies/default-deny.yaml
+  # DNS policy (required for service discovery)
+  - network-policies/allow-dns.yaml
+  # Application-specific policies
+  - network-policies/api-gateway-policy.yaml
+  - network-policies/order-service-policy.yaml
+  - network-policies/notification-service-policy.yaml
+  # Monitoring policies
+  - network-policies/monitoring-policy.yaml
+  # RBAC - Cluster Roles
+  - rbac/cluster-roles.yaml
+  # RBAC - Cluster Role Bindings
+  - rbac/cluster-role-bindings.yaml
+  # RBAC - Namespace Roles
+  - rbac/namespace-roles.yaml
+  # RBAC - Service Account Roles
+  - rbac/service-account-roles.yaml
+  # RBAC - Developer Access
+  - rbac/developer-access.yaml

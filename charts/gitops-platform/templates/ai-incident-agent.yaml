@@ -1,0 +1,91 @@
+{{- if .Values.aiIncidentAgent.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gitops-platform.componentName" (dict "root" . "component" "ai-incident-agent") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitops-platform.componentLabels" (dict "root" . "component" "ai-incident-agent") | nindent 4 }}
+spec:
+  replicas: {{ .Values.aiIncidentAgent.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "gitops-platform.componentSelectorLabels" (dict "root" . "component" "ai-incident-agent") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gitops-platform.componentSelectorLabels" (dict "root" . "component" "ai-incident-agent") | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "gitops-platform.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: ai-incident-agent
+          image: {{ include "gitops-platform.image" (dict "root" . "image" .Values.aiIncidentAgent.image) }}
+          imagePullPolicy: {{ .Values.aiIncidentAgent.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          {{- with .Values.aiIncidentAgent.env }}
+          env:
+            {{- range $key, $value := . }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- end }}
+          {{- with .Values.aiIncidentAgent.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            {{- toYaml .Values.aiIncidentAgent.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.aiIncidentAgent.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.aiIncidentAgent.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gitops-platform.componentName" (dict "root" . "component" "ai-incident-agent") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitops-platform.componentLabels" (dict "root" . "component" "ai-incident-agent") | nindent 4 }}
+  {{- with .Values.aiIncidentAgent.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.aiIncidentAgent.service.type }}
+  ports:
+    - port: {{ .Values.aiIncidentAgent.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "gitops-platform.componentSelectorLabels" (dict "root" . "component" "ai-incident-agent") | nindent 4 }}
+{{- end }}

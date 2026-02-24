@@ -1,0 +1,54 @@
+apiVersion: config.gatekeeper.sh/v1alpha1
+kind: Config
+metadata:
+  name: config
+  namespace: gatekeeper-system
+spec:
+  # Sync configuration for resources Gatekeeper needs to cache
+  sync:
+    syncOnly: []
+  # Validation configuration
+  validation:
+    traces: []
+  # Match configuration for constraint exemptions
+  match:
+    - excludedNamespaces:
+        - kube-system
+        - kube-public
+        - kube-node-lease
+        - gatekeeper-system
+      processes:
+        - "*"
+  # Readiness configuration
+  readiness:
+    statsEnabled: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gatekeeper-config
+  namespace: gatekeeper-system
+  labels:
+    app.kubernetes.io/name: gatekeeper
+    app.kubernetes.io/component: config
+data:
+  # Audit interval in seconds
+  audit-interval: "60"
+  # Maximum number of audit violations to report per constraint
+  constraint-violations-limit: "20"
+  # Audit from cache only (faster but may miss some violations)
+  audit-from-cache: "false"
+  # Emit events for constraint violations during audit
+  emit-audit-events: "true"
+  # Emit events for admission violations
+  emit-admission-events: "true"
+  # Log level for gatekeeper components
+  log-level: "INFO"
+  # Log denies (useful for debugging)
+  log-denies: "true"
+  # Enable external data feature
+  enable-external-data: "false"
+  # Enable mutation feature
+  enable-mutation: "true"
+  # Mutation annotations enabled
+  mutation-annotations: "true"

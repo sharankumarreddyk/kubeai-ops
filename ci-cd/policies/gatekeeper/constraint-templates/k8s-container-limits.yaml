@@ -1,0 +1,77 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8scontainerlimits
+  annotations:
+    description: Requires containers to have CPU and memory limits set
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sContainerLimits
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            cpu_limit:
+              type: boolean
+              description: Require CPU limit to be set
+            memory_limit:
+              type: boolean
+              description: Require memory limit to be set
+            exemptImages:
+              type: array
+              description: List of images to exempt from this policy
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8scontainerlimits
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          not is_exempt(container)
+          cpu_required
+          not container.resources.limits.cpu
+          msg := sprintf("Container '%v' in %v/%v does not have a CPU limit set", [container.name, input.review.object.kind, input.review.object.metadata.name])
+        }
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          not is_exempt(container)
+          memory_required
+          not container.resources.limits.memory
+          msg := sprintf("Container '%v' in %v/%v does not have a memory limit set", [container.name, input.review.object.kind, input.review.object.metadata.name])
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.initContainers[_]
+        }
+
+        cpu_required {
+          input.parameters.cpu_limit == true
+        }
+
+        memory_required {
+          input.parameters.memory_limit == true
+        }
+
+        is_exempt(container) {
+          exempt_images := object.get(input.parameters, "exemptImages", [])
+          img := container.image
+          exemption := exempt_images[_]
+          startswith(img, exemption)
+        }

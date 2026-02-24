@@ -1,0 +1,139 @@
+# Grafana Datasource Provisioning Configuration
+# This file defines datasources that will be automatically provisioned
+
+apiVersion: 1
+
+# Delete datasources that are no longer defined in this file
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+  - name: Loki
+    orgId: 1
+  - name: Tempo
+    orgId: 1
+  - name: Alertmanager
+    orgId: 1
+
+datasources:
+  # Prometheus - Primary metrics datasource
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus-server.monitoring.svc.cluster.local:80
+    isDefault: true
+    version: 1
+    editable: false
+    jsonData:
+      # Query timeout
+      timeout: 60
+      # Query interval
+      timeInterval: "15s"
+      # HTTP method
+      httpMethod: POST
+      # Manage alerts
+      manageAlerts: true
+      # Prometheus type
+      prometheusType: Prometheus
+      prometheusVersion: "2.47.0"
+      # Exemplar configuration for trace correlation
+      exemplarTraceIdDestinations:
+        - name: traceID
+          datasourceUid: tempo
+        - name: trace_id
+          datasourceUid: tempo
+      # Caching
+      cacheLevel: "Low"
+      # Incremental querying
+      incrementalQuerying: true
+      incrementalQueryOverlapWindow: "10m"
+
+  # Loki - Log aggregation datasource
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki.monitoring.svc.cluster.local:3100
+    version: 1
+    editable: false
+    jsonData:
+      # Maximum lines to return
+      maxLines: 1000
+      # Timeout
+      timeout: 60
+      # Derived fields for trace correlation
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '"trace_id":"([a-f0-9]+)"'
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+          urlDisplayLabel: "View Trace"
+        - name: TraceID-alt
+          matcherRegex: 'trace_id=([a-f0-9]+)'
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+          urlDisplayLabel: "View Trace"
+
+  # Tempo - Distributed tracing datasource
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo.monitoring.svc.cluster.local:3100
+    version: 1
+    editable: false
+    jsonData:
+      httpMethod: GET
+      # Service graph configuration
+      serviceMap:
+        datasourceUid: prometheus
+      # Node graph for trace visualization
+      nodeGraph:
+        enabled: true
+      # Search configuration
+      search:
+        hide: false
+      # Trace to logs configuration
+      tracesToLogs:
+        datasourceUid: loki
+        tags:
+          - service.name
+          - k8s.namespace.name
+          - k8s.pod.name
+        mappedTags:
+          - key: service.name
+            value: service
+        mapTagNamesEnabled: true
+        spanStartTimeShift: "-1h"
+        spanEndTimeShift: "1h"
+        filterByTraceID: true
+        filterBySpanID: false
+      # Trace to metrics configuration
+      tracesToMetrics:
+        datasourceUid: prometheus
+        spanStartTimeShift: "-1h"
+        spanEndTimeShift: "1h"
+        tags:
+          - key: service.name
+            value: service
+        queries:
+          - name: "Request rate"
+            query: "sum(rate(traces_spanmetrics_calls_total{$__tags}[5m]))"
+          - name: "Error rate"
+            query: "sum(rate(traces_spanmetrics_calls_total{$__tags,status_code=\"STATUS_CODE_ERROR\"}[5m]))"
+      # Loki search for TraceQL
+      lokiSearch:
+        datasourceUid: loki
+
+  # Alertmanager - Alert management datasource
+  - name: Alertmanager
+    type: alertmanager
+    uid: alertmanager
+    access: proxy
+    url: http://alertmanager.monitoring.svc.cluster.local:9093
+    version: 1
+    editable: false
+    jsonData:
+      implementation: prometheus
+      # Handle Grafana managed alerts
+      handleGrafanaManagedAlerts: false

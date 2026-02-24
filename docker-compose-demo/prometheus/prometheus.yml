@@ -1,0 +1,98 @@
+# =============================================================================
+# Prometheus Configuration for KubeAI-Ops Demo
+# =============================================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: docker-demo
+    cluster: local
+
+# =============================================================================
+# Alerting Configuration
+# =============================================================================
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+      scheme: http
+      timeout: 10s
+
+# =============================================================================
+# Rule Files
+# =============================================================================
+rule_files:
+  - /etc/prometheus/alert-rules.yml
+
+# =============================================================================
+# Scrape Configurations
+# =============================================================================
+scrape_configs:
+  # ---------------------------------------------------------------------------
+  # Prometheus Self-Monitoring
+  # ---------------------------------------------------------------------------
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+    metrics_path: /metrics
+
+  # ---------------------------------------------------------------------------
+  # AlertManager Metrics
+  # ---------------------------------------------------------------------------
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:9093']
+
+  # ---------------------------------------------------------------------------
+  # AI Incident Agent
+  # ---------------------------------------------------------------------------
+  - job_name: 'ai-incident-agent'
+    static_configs:
+      - targets: ['ai-agent:8000']
+    metrics_path: /metrics
+    scrape_interval: 10s
+
+  # ---------------------------------------------------------------------------
+  # Sample Application (the "broken" app for demo)
+  # ---------------------------------------------------------------------------
+  - job_name: 'sample-app'
+    static_configs:
+      - targets: ['sample-app:8000']
+    metrics_path: /metrics
+    scrape_interval: 5s
+    # Add extra labels for alert routing
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        regex: '(.+):(\d+)'
+        replacement: '${1}'
+      - target_label: service
+        replacement: 'sample-app'
+      - target_label: namespace
+        replacement: 'demo'
+
+  # ---------------------------------------------------------------------------
+  # Grafana Metrics
+  # ---------------------------------------------------------------------------
+  - job_name: 'grafana'
+    static_configs:
+      - targets: ['grafana:3000']
+    metrics_path: /metrics
+
+  # ---------------------------------------------------------------------------
+  # Loki Metrics
+  # ---------------------------------------------------------------------------
+  - job_name: 'loki'
+    static_configs:
+      - targets: ['loki:3100']
+    metrics_path: /metrics
+
+  # ---------------------------------------------------------------------------
+  # Docker Containers (via cAdvisor-style metrics if available)
+  # ---------------------------------------------------------------------------
+  # Uncomment if you run cAdvisor alongside
+  # - job_name: 'cadvisor'
+  #   static_configs:
+  #     - targets: ['cadvisor:8080']

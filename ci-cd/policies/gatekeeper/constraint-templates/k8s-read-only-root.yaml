@@ -1,0 +1,62 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sreadonlyroot
+  annotations:
+    description: Requires containers to run with a read-only root filesystem
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sReadOnlyRoot
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            exemptImages:
+              type: array
+              description: List of images exempt from this policy
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sreadonlyroot
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          not is_exempt(container)
+          not has_readonly_root(container)
+          msg := sprintf("Container '%v' in %v/%v must set securityContext.readOnlyRootFilesystem to true", [container.name, input.review.object.kind, input.review.object.metadata.name])
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.ephemeralContainers[_]
+        }
+
+        has_readonly_root(container) {
+          container.securityContext.readOnlyRootFilesystem == true
+        }
+
+        is_exempt(container) {
+          exempt_images := object.get(input.parameters, "exemptImages", [])
+          img := container.image
+          exemption := exempt_images[_]
+          startswith(img, exemption)
+        }

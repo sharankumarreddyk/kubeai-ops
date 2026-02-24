@@ -1,0 +1,293 @@
+# =============================================================================
+# AlertManager Configuration for KubeAI-Ops Demo
+# =============================================================================
+# Routes all alerts to the AI Incident Agent webhook.
+#
+# INTEGRATIONS:
+# This configuration supports multiple receivers that can work alongside
+# the AI agent. Uncomment and configure the receivers you need.
+#
+# Environment variables referenced in this file should be set in .env
+# =============================================================================
+
+global:
+  # Resolve timeout - if an alert doesn't update, consider it resolved
+  resolve_timeout: 5m
+
+  # ---------------------------------------------------------------------------
+  # Slack Global Settings (Sprint 1 - ChatOps)
+  # ---------------------------------------------------------------------------
+  # Uncomment and set SLACK_WEBHOOK_URL in your .env file
+  # slack_api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+
+  # ---------------------------------------------------------------------------
+  # PagerDuty Global Settings (Sprint 3 - Integrations)
+  # ---------------------------------------------------------------------------
+  # pagerduty_url: 'https://events.pagerduty.com/v2/enqueue'
+
+  # ---------------------------------------------------------------------------
+  # OpsGenie Global Settings (Sprint 3 - Integrations)
+  # ---------------------------------------------------------------------------
+  # opsgenie_api_url: 'https://api.opsgenie.com/'
+  # opsgenie_api_key: 'YOUR_OPSGENIE_API_KEY'
+
+  # ---------------------------------------------------------------------------
+  # SMTP Settings (for email notifications)
+  # ---------------------------------------------------------------------------
+  # smtp_smarthost: 'smtp.example.com:587'
+  # smtp_from: 'alertmanager@example.com'
+  # smtp_auth_username: 'alertmanager@example.com'
+  # smtp_auth_password: 'your-smtp-password'
+  # smtp_require_tls: true
+
+# =============================================================================
+# Route Configuration
+# =============================================================================
+route:
+  # Default receiver - AI Incident Agent handles all alerts
+  receiver: 'ai-incident-agent'
+
+  # Group alerts by these labels
+  group_by: ['alertname', 'service', 'namespace']
+
+  # Wait before sending initial notification (allows grouping)
+  group_wait: 10s
+
+  # Wait before sending updates to a group
+  group_interval: 30s
+
+  # How long to wait before resending a notification
+  repeat_interval: 4h
+
+  # Child routes for specific alert handling
+  routes:
+    # -------------------------------------------------------------------------
+    # Critical Alerts - Immediate handling + escalation
+    # -------------------------------------------------------------------------
+    - match:
+        severity: critical
+      receiver: 'ai-incident-agent'
+      group_wait: 5s
+      group_interval: 10s
+      continue: true  # Continue to match other routes for escalation
+      # Uncomment to also send to PagerDuty for critical alerts:
+      # routes:
+      #   - match:
+      #       severity: critical
+      #     receiver: 'pagerduty-critical'
+
+    # -------------------------------------------------------------------------
+    # Warning Alerts - Standard handling
+    # -------------------------------------------------------------------------
+    - match:
+        severity: warning
+      receiver: 'ai-incident-agent'
+      group_wait: 30s
+      group_interval: 5m
+      # Uncomment to also send warnings to Slack:
+      # routes:
+      #   - match:
+      #       severity: warning
+      #     receiver: 'slack-warnings'
+
+    # -------------------------------------------------------------------------
+    # Infrastructure Alerts - Separate grouping
+    # -------------------------------------------------------------------------
+    - match_re:
+        alertname: '^(Prometheus|AlertManager|Loki|AIAgent).*'
+      receiver: 'ai-incident-agent'
+      group_by: ['alertname']
+
+    # -------------------------------------------------------------------------
+    # Database Alerts - High priority
+    # -------------------------------------------------------------------------
+    - match_re:
+        alertname: '^(Postgres|Database|DB).*'
+      receiver: 'ai-incident-agent'
+      group_wait: 5s
+      group_interval: 1m
+
+# =============================================================================
+# Inhibition Rules
+# =============================================================================
+inhibit_rules:
+  # If a critical alert is firing, inhibit warnings for the same service
+  - source_match:
+      severity: 'critical'
+    target_match:
+      severity: 'warning'
+    equal: ['service', 'namespace']
+
+  # If a service is down, inhibit other alerts for that service
+  - source_match:
+      alertname: 'ServiceDown'
+    target_match_re:
+      alertname: '.+'
+    equal: ['service', 'namespace']
+
+  # Inhibit lower severity alerts when higher severity fires
+  - source_match:
+      severity: 'critical'
+    target_match:
+      severity: 'info'
+    equal: ['alertname', 'service']
+
+# =============================================================================
+# Receivers Configuration
+# =============================================================================
+receivers:
+  # ---------------------------------------------------------------------------
+  # AI Incident Agent Webhook (Primary Receiver)
+  # ---------------------------------------------------------------------------
+  # All alerts are sent to the AI agent for intelligent analysis and response.
+  # The agent will:
+  #   - Analyze the alert context (metrics, logs, traces)
+  #   - Determine root cause using AI
+  #   - Suggest or execute remediation actions
+  #   - Create incidents in the dashboard
+  # ---------------------------------------------------------------------------
+  - name: 'ai-incident-agent'
+    webhook_configs:
+      - url: 'http://ai-agent:8000/webhook/alertmanager'
+        send_resolved: true
+        http_config:
+          follow_redirects: true
+          # Timeout for webhook requests
+          # Increase if AI analysis takes longer
+          # basic_auth:
+          #   username: 'alertmanager'
+          #   password: 'your-webhook-password'
+
+  # ---------------------------------------------------------------------------
+  # Null Receiver (for suppressed alerts)
+  # ---------------------------------------------------------------------------
+  - name: 'null'
+
+  # ---------------------------------------------------------------------------
+  # Slack Notifications (Sprint 1 - ChatOps)
+  # ---------------------------------------------------------------------------
+  # Enable Slack integration for real-time alert notifications.
+  #
+  # To enable:
+  # 1. Create a Slack app at https://api.slack.com/apps
+  # 2. Enable Incoming Webhooks
+  # 3. Add the webhook URL to your .env file as SLACK_WEBHOOK_URL
+  # 4. Uncomment the receiver below and update the route
+  # ---------------------------------------------------------------------------
+  # - name: 'slack-critical'
+  #   slack_configs:
+  #     - api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+  #       channel: '#incidents-critical'
+  #       send_resolved: true
+  #       color: '{{ if eq .Status "firing" }}danger{{ else }}good{{ end }}'
+  #       title: '{{ if eq .Status "firing" }}:fire:{{ else }}:white_check_mark:{{ end }} [{{ .Status | toUpper }}] {{ .CommonAnnotations.summary }}'
+  #       title_link: 'http://localhost:3001'
+  #       text: |
+  #         *Alert:* {{ .CommonLabels.alertname }}
+  #         *Severity:* {{ .CommonLabels.severity }}
+  #         *Service:* {{ .CommonLabels.service }}
+  #         *Description:* {{ .CommonAnnotations.description }}
+  #         *Runbook:* {{ .CommonAnnotations.runbook_url }}
+  #       fallback: '{{ .CommonAnnotations.summary }}'
+  #       actions:
+  #         - type: button
+  #           text: 'View in Dashboard'
+  #           url: 'http://localhost:3001'
+  #         - type: button
+  #           text: 'View in Grafana'
+  #           url: 'http://localhost:3002'
+
+  # - name: 'slack-warnings'
+  #   slack_configs:
+  #     - api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+  #       channel: '#incidents-warnings'
+  #       send_resolved: true
+  #       color: '{{ if eq .Status "firing" }}warning{{ else }}good{{ end }}'
+  #       title: ':warning: [{{ .Status | toUpper }}] {{ .CommonAnnotations.summary }}'
+
+  # ---------------------------------------------------------------------------
+  # PagerDuty Integration (Sprint 3 - Integrations)
+  # ---------------------------------------------------------------------------
+  # Enable PagerDuty for on-call escalation of critical incidents.
+  #
+  # To enable:
+  # 1. Create a PagerDuty service at https://www.pagerduty.com
+  # 2. Get the Integration Key (Routing Key) for Events API v2
+  # 3. Add to your .env file as PAGERDUTY_ROUTING_KEY
+  # 4. Uncomment the receiver below and update the route
+  # ---------------------------------------------------------------------------
+  # - name: 'pagerduty-critical'
+  #   pagerduty_configs:
+  #     - routing_key: 'YOUR_PAGERDUTY_ROUTING_KEY'
+  #       severity: '{{ if eq .CommonLabels.severity "critical" }}critical{{ else if eq .CommonLabels.severity "warning" }}warning{{ else }}info{{ end }}'
+  #       description: '{{ .CommonAnnotations.summary }}'
+  #       details:
+  #         alertname: '{{ .CommonLabels.alertname }}'
+  #         service: '{{ .CommonLabels.service }}'
+  #         namespace: '{{ .CommonLabels.namespace }}'
+  #         description: '{{ .CommonAnnotations.description }}'
+  #         runbook_url: '{{ .CommonAnnotations.runbook_url }}'
+  #       # Links to relevant dashboards
+  #       links:
+  #         - href: 'http://localhost:3001'
+  #           text: 'Incident Dashboard'
+  #         - href: 'http://localhost:3002'
+  #           text: 'Grafana'
+
+  # ---------------------------------------------------------------------------
+  # OpsGenie Integration (Sprint 3 - Integrations)
+  # ---------------------------------------------------------------------------
+  # Enable OpsGenie for alert management and on-call scheduling.
+  #
+  # To enable:
+  # 1. Create an OpsGenie API Integration
+  # 2. Get the API Key
+  # 3. Add to your .env file as OPSGENIE_API_KEY
+  # 4. Uncomment the receiver below
+  # ---------------------------------------------------------------------------
+  # - name: 'opsgenie-alerts'
+  #   opsgenie_configs:
+  #     - api_key: 'YOUR_OPSGENIE_API_KEY'
+  #       message: '{{ .CommonAnnotations.summary }}'
+  #       description: '{{ .CommonAnnotations.description }}'
+  #       priority: '{{ if eq .CommonLabels.severity "critical" }}P1{{ else if eq .CommonLabels.severity "warning" }}P3{{ else }}P5{{ end }}'
+  #       tags: 'kubeai-ops,{{ .CommonLabels.service }},{{ .CommonLabels.severity }}'
+
+  # ---------------------------------------------------------------------------
+  # Email Notifications (Optional)
+  # ---------------------------------------------------------------------------
+  # Enable email notifications for alerts.
+  # Configure smtp settings in the global section first.
+  # ---------------------------------------------------------------------------
+  # - name: 'email-alerts'
+  #   email_configs:
+  #     - to: 'oncall@example.com'
+  #       send_resolved: true
+  #       headers:
+  #         Subject: '[{{ .Status | toUpper }}] {{ .CommonAnnotations.summary }}'
+  #       html: |
+  #         <h2>Alert: {{ .CommonLabels.alertname }}</h2>
+  #         <p><strong>Status:</strong> {{ .Status }}</p>
+  #         <p><strong>Severity:</strong> {{ .CommonLabels.severity }}</p>
+  #         <p><strong>Service:</strong> {{ .CommonLabels.service }}</p>
+  #         <p><strong>Description:</strong> {{ .CommonAnnotations.description }}</p>
+
+  # ---------------------------------------------------------------------------
+  # Microsoft Teams Integration (Sprint 1 - ChatOps)
+  # ---------------------------------------------------------------------------
+  # Enable Microsoft Teams notifications via webhook.
+  # Note: Uses webhook_configs with Teams Incoming Webhook format.
+  # ---------------------------------------------------------------------------
+  # - name: 'teams-notifications'
+  #   webhook_configs:
+  #     - url: 'YOUR_TEAMS_WEBHOOK_URL'
+  #       send_resolved: true
+  #       http_config:
+  #         follow_redirects: true
+
+# =============================================================================
+# Templates (optional - for custom formatting)
+# =============================================================================
+# Uncomment to use custom notification templates
+# templates:
+#   - '/etc/alertmanager/templates/*.tmpl'

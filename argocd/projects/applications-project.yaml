@@ -1,0 +1,192 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: applications
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: project
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: Application services (api-gateway, order-service, notification-service, etc.)
+
+  # Source repositories
+  sourceRepos:
+    - https://github.com/sharankumarreddyk/kubeai-ops.git
+    - https://github.com/sharankumarreddyk/api-gateway.git
+    - https://github.com/sharankumarreddyk/order-service.git
+    - https://github.com/sharankumarreddyk/notification-service.git
+
+  # Destination clusters and namespaces
+  destinations:
+    # Development environment
+    - namespace: dev
+      server: https://kubernetes.default.svc
+    - namespace: api-gateway-dev
+      server: https://kubernetes.default.svc
+    - namespace: order-service-dev
+      server: https://kubernetes.default.svc
+    - namespace: notification-service-dev
+      server: https://kubernetes.default.svc
+
+    # Staging environment
+    - namespace: staging
+      server: https://kubernetes.default.svc
+    - namespace: api-gateway-staging
+      server: https://kubernetes.default.svc
+    - namespace: order-service-staging
+      server: https://kubernetes.default.svc
+    - namespace: notification-service-staging
+      server: https://kubernetes.default.svc
+
+    # Production environment
+    - namespace: prod
+      server: https://kubernetes.default.svc
+    - namespace: production
+      server: https://kubernetes.default.svc
+    - namespace: api-gateway-prod
+      server: https://kubernetes.default.svc
+    - namespace: order-service-prod
+      server: https://kubernetes.default.svc
+    - namespace: notification-service-prod
+      server: https://kubernetes.default.svc
+
+  # Cluster-scoped resources (limited for apps)
+  clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+
+  # Namespace-scoped resources allowed
+  namespaceResourceWhitelist:
+    - group: ''
+      kind: ConfigMap
+    - group: ''
+      kind: Secret
+    - group: ''
+      kind: Service
+    - group: ''
+      kind: ServiceAccount
+    - group: ''
+      kind: PersistentVolumeClaim
+    - group: ''
+      kind: Pod
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: StatefulSet
+    - group: apps
+      kind: ReplicaSet
+    - group: apps
+      kind: DaemonSet
+    - group: batch
+      kind: Job
+    - group: batch
+      kind: CronJob
+    - group: networking.k8s.io
+      kind: Ingress
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: policy
+      kind: PodDisruptionBudget
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: autoscaling.k8s.io
+      kind: VerticalPodAutoscaler
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: monitoring.coreos.com
+      kind: ServiceMonitor
+    - group: monitoring.coreos.com
+      kind: PodMonitor
+
+  # Namespace resource blacklist
+  namespaceResourceBlacklist:
+    - group: ''
+      kind: ResourceQuota
+    - group: ''
+      kind: LimitRange
+    - group: ''
+      kind: Event
+
+  # Roles
+  roles:
+    - name: admin
+      description: Application admin - full access to applications project
+      policies:
+        - p, proj:applications:admin, applications, *, applications/*, allow
+        - p, proj:applications:admin, logs, get, applications/*, allow
+        - p, proj:applications:admin, exec, create, applications/*, allow
+      groups:
+        - sharankumarreddyk:app-admins
+        - sharankumarreddyk:sre
+
+    - name: developer
+      description: Developer access - can sync and view applications
+      policies:
+        - p, proj:applications:developer, applications, get, applications/*, allow
+        - p, proj:applications:developer, applications, sync, applications/*, allow
+        - p, proj:applications:developer, applications, action/*, applications/*, allow
+        - p, proj:applications:developer, logs, get, applications/*, allow
+      groups:
+        - sharankumarreddyk:developers
+
+    - name: readonly
+      description: Read-only access to applications project
+      policies:
+        - p, proj:applications:readonly, applications, get, applications/*, allow
+        - p, proj:applications:readonly, logs, get, applications/*, allow
+      groups:
+        - sharankumarreddyk:viewers
+
+  # Sync windows
+  syncWindows:
+    # Allow syncs during business hours for dev/staging
+    - kind: allow
+      schedule: '0 8 * * 1-5'
+      duration: 12h
+      applications:
+        - '*-dev'
+        - '*-staging'
+      manualSync: true
+      namespaces:
+        - dev
+        - staging
+        - '*-dev'
+        - '*-staging'
+
+    # Production deployment window
+    - kind: allow
+      schedule: '0 6 * * 2,4'
+      duration: 4h
+      applications:
+        - '*-prod'
+      manualSync: true
+      namespaces:
+        - prod
+        - production
+        - '*-prod'
+
+    # Deny production deployments on weekends
+    - kind: deny
+      schedule: '0 0 * * 0,6'
+      duration: 48h
+      applications:
+        - '*-prod'
+      manualSync: false
+      namespaces:
+        - prod
+        - production
+        - '*-prod'
+
+  # Orphaned resources monitoring
+  orphanedResources:
+    warn: true
+    ignore:
+      - group: ''
+        kind: ConfigMap
+        name: kube-root-ca.crt

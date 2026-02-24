@@ -1,0 +1,385 @@
+---
+# LitmusChaos Node Drain Experiment
+# Target: Worker nodes
+# Purpose: Validate pod rescheduling and PDB compliance
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: worker-node-drain
+  namespace: litmus
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: node-drain
+    chaos.litmus.io/experiment: node-drain
+spec:
+  # Application specification - cluster-wide
+  appinfo:
+    appns: ""
+    applabel: ""
+    appkind: ""
+
+  # Chaos service account
+  chaosServiceAccount: litmus-admin
+
+  # Monitoring enabled
+  monitoring: true
+
+  # Job cleanup policy
+  jobCleanUpPolicy: retain
+
+  # Annotation check
+  annotationCheck: "false"
+
+  # Engine state
+  engineState: active
+
+  # Experiment list
+  experiments:
+    - name: node-drain
+      spec:
+        # Probe configuration for validation
+        probe:
+          # PDB compliance probe - verify no PDB violations
+          - name: "pdb-compliance-check"
+            type: "cmdProbe"
+            mode: "Continuous"
+            cmdProbe/inputs:
+              command: |
+                pdb_violations=$(kubectl get events --all-namespaces --field-selector=reason=CannotEvictPodViolation 2>/dev/null | wc -l)
+                if [ "$pdb_violations" -gt 1 ]; then
+                  echo "PDB_VIOLATION_DETECTED"
+                else
+                  echo "PDB_COMPLIANT"
+                fi
+              source:
+                image: "bitnami/kubectl:latest"
+                hostNetwork: false
+              comparator:
+                type: "string"
+                criteria: "contains"
+                value: "PDB_COMPLIANT"
+            runProperties:
+              probeTimeout: 30s
+              interval: 30s
+              retry: 3
+              initialDelaySeconds: 30
+              stopOnFailure: false
+
+          # Pod rescheduling probe - verify pods are rescheduled
+          - name: "pod-rescheduling-check"
+            type: "promProbe"
+            mode: "Edge"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "sum(kube_pod_status_phase{phase='Running'})"
+              comparator:
+                type: "float"
+                criteria: ">="
+                value: "1"
+            runProperties:
+              probeTimeout: 60s
+              interval: 30s
+              retry: 6
+              initialDelaySeconds: 60
+              stopOnFailure: false
+
+          # Service availability probe - critical services still available
+          - name: "order-service-availability"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://order-service.order-service.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 15s
+              interval: 20s
+              retry: 5
+              probePollingInterval: 5s
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+          # API gateway availability
+          - name: "api-gateway-availability"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://api-gateway.api-gateway.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 15s
+              interval: 20s
+              retry: 5
+              probePollingInterval: 5s
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+          # Node recovery probe
+          - name: "node-recovery-check"
+            type: "cmdProbe"
+            mode: "EOT"
+            cmdProbe/inputs:
+              command: |
+                ready_nodes=$(kubectl get nodes --no-headers | grep -c Ready || echo "0")
+                if [ "$ready_nodes" -ge 2 ]; then
+                  echo "NODES_RECOVERED"
+                else
+                  echo "NODE_RECOVERY_PENDING"
+                fi
+              source:
+                image: "bitnami/kubectl:latest"
+                hostNetwork: false
+              comparator:
+                type: "string"
+                criteria: "contains"
+                value: "NODES_RECOVERED"
+            runProperties:
+              probeTimeout: 120s
+              interval: 30s
+              retry: 4
+              initialDelaySeconds: 60
+              stopOnFailure: true
+
+        # Component specification
+        components:
+          env:
+            # Target node (empty = select one automatically)
+            - name: TARGET_NODE
+              value: ""
+
+            # Node label to select target
+            - name: NODE_LABEL
+              value: "node-role.kubernetes.io/worker=true"
+
+            # Total chaos duration (drain + wait)
+            - name: TOTAL_CHAOS_DURATION
+              value: "300"
+
+            # Drain timeout
+            - name: DRAIN_TIMEOUT
+              value: "180"
+
+            # Force drain (ignores PDBs - use with caution!)
+            - name: FORCE
+              value: "false"
+
+            # Delete emptyDir data
+            - name: DELETE_EMPTYDIR_DATA
+              value: "false"
+
+            # Ignore DaemonSets
+            - name: IGNORE_DAEMONSETS
+              value: "true"
+
+            # Grace period for pod termination
+            - name: POD_GRACE_PERIOD
+              value: "30"
+
+            # Uncordon after experiment
+            - name: UNCORDON_NODE
+              value: "true"
+
+            # Ramp time
+            - name: RAMP_TIME
+              value: "10"
+
+          # Resource requirements
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "100Mi"
+            limits:
+              cpu: "500m"
+              memory: "500Mi"
+
+          # Security context
+          securityContext:
+            runAsUser: 0
+            privileged: false
+
+          # Status check timeout
+          statusCheckTimeouts:
+            delay: 5
+            timeout: 600
+
+          # Node selector for chaos runner
+          nodeSelector: {}
+
+          # Tolerations
+          tolerations:
+            - key: "node.kubernetes.io/unschedulable"
+              operator: "Exists"
+              effect: "NoSchedule"
+
+---
+# Alternative: Node Taint Experiment (less disruptive)
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: worker-node-taint
+  namespace: litmus
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: node-taint
+    chaos.litmus.io/experiment: node-taint
+spec:
+  appinfo:
+    appns: ""
+    applabel: ""
+    appkind: ""
+  chaosServiceAccount: litmus-admin
+  monitoring: true
+  jobCleanUpPolicy: retain
+  annotationCheck: "false"
+  engineState: stopped  # Disabled by default
+  experiments:
+    - name: node-taint
+      spec:
+        components:
+          env:
+            - name: TARGET_NODE
+              value: ""
+            - name: NODE_LABEL
+              value: "node-role.kubernetes.io/worker=true"
+            - name: TOTAL_CHAOS_DURATION
+              value: "180"
+            - name: TAINTS_TO_ADD
+              value: "chaos=true:NoSchedule"
+
+---
+# RBAC for node drain experiment (ClusterRole required)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-drain-sa
+  namespace: litmus
+  labels:
+    name: node-drain-sa
+    app.kubernetes.io/part-of: litmus
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: node-drain-cluster-role
+  labels:
+    name: node-drain-cluster-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  # Node operations
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes/eviction"]
+    verbs: ["create"]
+
+  # Pod operations
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log", "pods/eviction"]
+    verbs: ["create", "get", "list"]
+
+  # Events
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update", "watch"]
+
+  # Workloads
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+
+  # Jobs
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "deletecollection"]
+
+  # Chaos resources
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+
+  # PDB access (for checking)
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+
+  # Secrets (for service account tokens)
+  - apiGroups: [""]
+    resources: ["secrets", "serviceaccounts"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: node-drain-cluster-role-binding
+  labels:
+    name: node-drain-cluster-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: node-drain-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: node-drain-sa
+    namespace: litmus
+
+---
+# Additional Role in litmus namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: node-drain-role
+  namespace: litmus
+  labels:
+    name: node-drain-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "deletecollection"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: node-drain-role-binding
+  namespace: litmus
+  labels:
+    name: node-drain-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: node-drain-role
+subjects:
+  - kind: ServiceAccount
+    name: node-drain-sa
+    namespace: litmus

@@ -1,0 +1,55 @@
+{
+  "required_labels": [
+    {
+      "key": "app",
+      "description": "Application name identifier"
+    },
+    {
+      "key": "version",
+      "description": "Application version"
+    },
+    {
+      "key": "team",
+      "description": "Owning team name",
+      "allowed_values": [
+        "platform",
+        "backend",
+        "frontend",
+        "data",
+        "devops",
+        "security",
+        "sre"
+      ]
+    },
+    {
+      "key": "owner",
+      "description": "Contact email or Slack channel for the owner"
+    }
+  ],
+  "recommended_labels": [
+    {
+      "key": "environment",
+      "description": "Deployment environment",
+      "allowed_values": [
+        "local",
+        "dev",
+        "staging",
+        "prod"
+      ]
+    },
+    {
+      "key": "cost-center",
+      "description": "Cost allocation identifier"
+    },
+    {
+      "key": "managed-by",
+      "description": "Tool managing this resource",
+      "allowed_values": [
+        "argocd",
+        "helm",
+        "kustomize",
+        "kubectl"
+      ]
+    }
+  ]
+}

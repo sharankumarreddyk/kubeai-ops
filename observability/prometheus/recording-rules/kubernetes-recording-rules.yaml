@@ -1,0 +1,488 @@
+# Kubernetes Recording Rules
+# PrometheusRule CRD for pre-computed Kubernetes metrics
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kubernetes-recording-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: recording-rules
+    prometheus: kube-prometheus
+    role: recording-rules
+spec:
+  groups:
+    # Namespace CPU Recording Rules
+    - name: namespace.cpu.rules
+      interval: 30s
+      rules:
+        # CPU usage sum rate by namespace
+        - record: namespace:container_cpu_usage_seconds_total:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_cpu_usage_seconds_total{
+                container!="",
+                container!="POD",
+                image!=""
+              }[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU usage sum rate by namespace and pod
+        - record: namespace:container_cpu_usage_seconds_total:sum_rate_by_pod
+          expr: |
+            sum by (namespace, pod) (
+              rate(container_cpu_usage_seconds_total{
+                container!="",
+                container!="POD",
+                image!=""
+              }[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU usage sum rate by namespace and container
+        - record: namespace:container_cpu_usage_seconds_total:sum_rate_by_container
+          expr: |
+            sum by (namespace, pod, container) (
+              rate(container_cpu_usage_seconds_total{
+                container!="",
+                container!="POD",
+                image!=""
+              }[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU request utilization by namespace
+        - record: namespace:cpu_request_utilization:ratio
+          expr: |
+            sum by (namespace) (
+              rate(container_cpu_usage_seconds_total{container!="", container!="POD"}[5m])
+            )
+            /
+            sum by (namespace) (
+              kube_pod_container_resource_requests{resource="cpu", unit="core"}
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU limit utilization by namespace
+        - record: namespace:cpu_limit_utilization:ratio
+          expr: |
+            sum by (namespace) (
+              rate(container_cpu_usage_seconds_total{container!="", container!="POD"}[5m])
+            )
+            /
+            sum by (namespace) (
+              kube_pod_container_resource_limits{resource="cpu", unit="core"}
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU throttling by namespace
+        - record: namespace:container_cpu_cfs_throttled_seconds_total:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_cpu_cfs_throttled_seconds_total{container!=""}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+    # Namespace Memory Recording Rules
+    - name: namespace.memory.rules
+      interval: 30s
+      rules:
+        # Memory working set sum by namespace
+        - record: namespace:container_memory_working_set_bytes:sum
+          expr: |
+            sum by (namespace) (
+              container_memory_working_set_bytes{
+                container!="",
+                container!="POD",
+                image!=""
+              }
+            )
+          labels:
+            recording_rule: "true"
+
+        # Memory working set sum by namespace and pod
+        - record: namespace:container_memory_working_set_bytes:sum_by_pod
+          expr: |
+            sum by (namespace, pod) (
+              container_memory_working_set_bytes{
+                container!="",
+                container!="POD",
+                image!=""
+              }
+            )
+          labels:
+            recording_rule: "true"
+
+        # Memory working set sum by namespace and container
+        - record: namespace:container_memory_working_set_bytes:sum_by_container
+          expr: |
+            sum by (namespace, pod, container) (
+              container_memory_working_set_bytes{
+                container!="",
+                container!="POD",
+                image!=""
+              }
+            )
+          labels:
+            recording_rule: "true"
+
+        # Memory request utilization by namespace
+        - record: namespace:memory_request_utilization:ratio
+          expr: |
+            sum by (namespace) (
+              container_memory_working_set_bytes{container!="", container!="POD"}
+            )
+            /
+            sum by (namespace) (
+              kube_pod_container_resource_requests{resource="memory", unit="byte"}
+            )
+          labels:
+            recording_rule: "true"
+
+        # Memory limit utilization by namespace
+        - record: namespace:memory_limit_utilization:ratio
+          expr: |
+            sum by (namespace) (
+              container_memory_working_set_bytes{container!="", container!="POD"}
+            )
+            /
+            sum by (namespace) (
+              kube_pod_container_resource_limits{resource="memory", unit="byte"}
+            )
+          labels:
+            recording_rule: "true"
+
+        # Memory RSS sum by namespace
+        - record: namespace:container_memory_rss:sum
+          expr: |
+            sum by (namespace) (
+              container_memory_rss{container!="", container!="POD"}
+            )
+          labels:
+            recording_rule: "true"
+
+        # Memory cache sum by namespace
+        - record: namespace:container_memory_cache:sum
+          expr: |
+            sum by (namespace) (
+              container_memory_cache{container!="", container!="POD"}
+            )
+          labels:
+            recording_rule: "true"
+
+    # Cluster-wide Recording Rules
+    - name: cluster.rules
+      interval: 30s
+      rules:
+        # Count of running pods
+        - record: cluster:pod_running:count
+          expr: |
+            count(kube_pod_status_phase{phase="Running"} == 1)
+          labels:
+            recording_rule: "true"
+
+        # Count of pods by phase
+        - record: cluster:pod_phase:count
+          expr: |
+            sum by (phase) (kube_pod_status_phase == 1)
+          labels:
+            recording_rule: "true"
+
+        # Count of ready nodes
+        - record: cluster:node_ready:count
+          expr: |
+            count(kube_node_status_condition{condition="Ready", status="true"} == 1)
+          labels:
+            recording_rule: "true"
+
+        # Count of nodes by condition
+        - record: cluster:node_condition:count
+          expr: |
+            sum by (condition, status) (kube_node_status_condition == 1)
+          labels:
+            recording_rule: "true"
+
+        # Total CPU capacity
+        - record: cluster:cpu_capacity:sum
+          expr: |
+            sum(kube_node_status_capacity{resource="cpu", unit="core"})
+          labels:
+            recording_rule: "true"
+
+        # Total CPU allocatable
+        - record: cluster:cpu_allocatable:sum
+          expr: |
+            sum(kube_node_status_allocatable{resource="cpu", unit="core"})
+          labels:
+            recording_rule: "true"
+
+        # Total memory capacity
+        - record: cluster:memory_capacity:sum
+          expr: |
+            sum(kube_node_status_capacity{resource="memory", unit="byte"})
+          labels:
+            recording_rule: "true"
+
+        # Total memory allocatable
+        - record: cluster:memory_allocatable:sum
+          expr: |
+            sum(kube_node_status_allocatable{resource="memory", unit="byte"})
+          labels:
+            recording_rule: "true"
+
+        # CPU requests total
+        - record: cluster:cpu_requests:sum
+          expr: |
+            sum(kube_pod_container_resource_requests{resource="cpu", unit="core"})
+          labels:
+            recording_rule: "true"
+
+        # Memory requests total
+        - record: cluster:memory_requests:sum
+          expr: |
+            sum(kube_pod_container_resource_requests{resource="memory", unit="byte"})
+          labels:
+            recording_rule: "true"
+
+        # CPU limits total
+        - record: cluster:cpu_limits:sum
+          expr: |
+            sum(kube_pod_container_resource_limits{resource="cpu", unit="core"})
+          labels:
+            recording_rule: "true"
+
+        # Memory limits total
+        - record: cluster:memory_limits:sum
+          expr: |
+            sum(kube_pod_container_resource_limits{resource="memory", unit="byte"})
+          labels:
+            recording_rule: "true"
+
+        # Cluster CPU utilization
+        - record: cluster:cpu_utilization:ratio
+          expr: |
+            sum(rate(container_cpu_usage_seconds_total{container!="", container!="POD"}[5m]))
+            /
+            sum(kube_node_status_allocatable{resource="cpu", unit="core"})
+          labels:
+            recording_rule: "true"
+
+        # Cluster memory utilization
+        - record: cluster:memory_utilization:ratio
+          expr: |
+            sum(container_memory_working_set_bytes{container!="", container!="POD"})
+            /
+            sum(kube_node_status_allocatable{resource="memory", unit="byte"})
+          labels:
+            recording_rule: "true"
+
+    # Workload Recording Rules
+    - name: workload.rules
+      interval: 30s
+      rules:
+        # Deployment replica counts
+        - record: workload:deployment_replicas:available
+          expr: |
+            kube_deployment_status_replicas_available
+          labels:
+            recording_rule: "true"
+
+        - record: workload:deployment_replicas:desired
+          expr: |
+            kube_deployment_spec_replicas
+          labels:
+            recording_rule: "true"
+
+        - record: workload:deployment_replicas:unavailable
+          expr: |
+            kube_deployment_status_replicas_unavailable
+          labels:
+            recording_rule: "true"
+
+        # Deployment availability ratio
+        - record: workload:deployment_availability:ratio
+          expr: |
+            kube_deployment_status_replicas_available
+            /
+            kube_deployment_spec_replicas
+          labels:
+            recording_rule: "true"
+
+        # StatefulSet replica counts
+        - record: workload:statefulset_replicas:ready
+          expr: |
+            kube_statefulset_status_replicas_ready
+          labels:
+            recording_rule: "true"
+
+        - record: workload:statefulset_replicas:desired
+          expr: |
+            kube_statefulset_replicas
+          labels:
+            recording_rule: "true"
+
+        # DaemonSet counts
+        - record: workload:daemonset:scheduled
+          expr: |
+            kube_daemonset_status_desired_number_scheduled
+          labels:
+            recording_rule: "true"
+
+        - record: workload:daemonset:ready
+          expr: |
+            kube_daemonset_status_number_ready
+          labels:
+            recording_rule: "true"
+
+        # Pod restart counts by namespace
+        - record: namespace:pod_restarts:sum
+          expr: |
+            sum by (namespace) (
+              increase(kube_pod_container_status_restarts_total[1h])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Pod restart rate by namespace and pod
+        - record: namespace:pod_restarts:rate5m
+          expr: |
+            sum by (namespace, pod) (
+              rate(kube_pod_container_status_restarts_total[5m])
+            ) * 60 * 5
+          labels:
+            recording_rule: "true"
+
+    # PVC Recording Rules
+    - name: pvc.rules
+      interval: 60s
+      rules:
+        # PVC usage ratio
+        - record: namespace:pvc_usage:ratio
+          expr: |
+            kubelet_volume_stats_used_bytes
+            /
+            kubelet_volume_stats_capacity_bytes
+          labels:
+            recording_rule: "true"
+
+        # PVC inodes usage ratio
+        - record: namespace:pvc_inodes_usage:ratio
+          expr: |
+            kubelet_volume_stats_inodes_used
+            /
+            kubelet_volume_stats_inodes
+          labels:
+            recording_rule: "true"
+
+        # Total PVC capacity by namespace
+        - record: namespace:pvc_capacity:sum
+          expr: |
+            sum by (namespace) (
+              kubelet_volume_stats_capacity_bytes
+            )
+          labels:
+            recording_rule: "true"
+
+        # Total PVC used by namespace
+        - record: namespace:pvc_used:sum
+          expr: |
+            sum by (namespace) (
+              kubelet_volume_stats_used_bytes
+            )
+          labels:
+            recording_rule: "true"
+
+    # Network Recording Rules
+    - name: namespace.network.rules
+      interval: 30s
+      rules:
+        # Network receive bytes by namespace
+        - record: namespace:container_network_receive_bytes:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_network_receive_bytes_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network transmit bytes by namespace
+        - record: namespace:container_network_transmit_bytes:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_network_transmit_bytes_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network receive packets by namespace
+        - record: namespace:container_network_receive_packets:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_network_receive_packets_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network transmit packets by namespace
+        - record: namespace:container_network_transmit_packets:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_network_transmit_packets_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network errors by namespace
+        - record: namespace:container_network_errors:sum_rate
+          expr: |
+            sum by (namespace) (
+              rate(container_network_receive_errors_total[5m])
+              +
+              rate(container_network_transmit_errors_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+    # HPA Recording Rules
+    - name: hpa.rules
+      interval: 30s
+      rules:
+        # HPA current vs desired replicas
+        - record: hpa:replicas:current
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas
+          labels:
+            recording_rule: "true"
+
+        - record: hpa:replicas:desired
+          expr: |
+            kube_horizontalpodautoscaler_status_desired_replicas
+          labels:
+            recording_rule: "true"
+
+        # HPA at max replicas
+        - record: hpa:at_max_replicas:count
+          expr: |
+            count(
+              kube_horizontalpodautoscaler_status_current_replicas
+              ==
+              kube_horizontalpodautoscaler_spec_max_replicas
+            )
+          labels:
+            recording_rule: "true"
+
+        # HPA scaling events
+        - record: hpa:scaling_limited:count
+          expr: |
+            count(
+              kube_horizontalpodautoscaler_status_condition{condition="ScalingLimited", status="true"} == 1
+            )
+          labels:
+            recording_rule: "true"

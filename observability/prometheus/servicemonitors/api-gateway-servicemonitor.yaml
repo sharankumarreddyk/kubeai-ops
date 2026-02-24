@@ -1,0 +1,192 @@
+# ServiceMonitor for API Gateway
+# Configures Prometheus to scrape metrics from the API Gateway service
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: api-gateway
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: api-gateway
+    app.kubernetes.io/component: servicemonitor
+    team: platform
+    release: prometheus
+spec:
+  # Job label for Prometheus
+  jobLabel: api-gateway
+
+  # Selector for the service to monitor
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api-gateway
+      app.kubernetes.io/component: api
+
+  # Namespace selector - monitor services in these namespaces
+  namespaceSelector:
+    matchNames:
+      - default
+      - api-gateway
+      - production
+      - staging
+      - development
+
+  # Endpoint configuration
+  endpoints:
+    # Primary metrics endpoint
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      # Honor labels from the target
+      honorLabels: true
+
+      # Honor timestamps from the target
+      honorTimestamps: true
+
+      # Basic authentication (if required)
+      # basicAuth:
+      #   username:
+      #     name: prometheus-basic-auth
+      #     key: username
+      #   password:
+      #     name: prometheus-basic-auth
+      #     key: password
+
+      # Bearer token authentication (if required)
+      # bearerTokenSecret:
+      #   name: prometheus-bearer-token
+      #   key: token
+
+      # TLS configuration (if metrics endpoint uses HTTPS)
+      # tlsConfig:
+      #   insecureSkipVerify: false
+      #   caFile: /etc/prometheus/secrets/ca.crt
+      #   certFile: /etc/prometheus/secrets/tls.crt
+      #   keyFile: /etc/prometheus/secrets/tls.key
+      #   serverName: api-gateway.example.com
+
+      # Relabel configurations (modify labels before scrape)
+      relabelings:
+        # Add cluster label
+        - sourceLabels: []
+          targetLabel: cluster
+          replacement: primary
+
+        # Add environment label from namespace
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: (production|staging|development)
+          replacement: $1
+
+        # Keep kubernetes metadata labels
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_version]
+          targetLabel: version
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance]
+          targetLabel: instance_name
+
+        # Add service name label
+        - sourceLabels: [__meta_kubernetes_service_name]
+          targetLabel: service
+
+        # Add pod name label
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        # Add node name label
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+
+      # Metric relabel configurations (modify metrics after scrape)
+      metricRelabelings:
+        # Drop high-cardinality metrics
+        - sourceLabels: [__name__]
+          regex: 'go_gc_.*'
+          action: drop
+
+        # Drop debug/internal metrics
+        - sourceLabels: [__name__]
+          regex: 'promhttp_metric_handler_.*'
+          action: drop
+
+        # Rename metrics for consistency
+        - sourceLabels: [__name__]
+          regex: 'http_request_duration_seconds_(.*)'
+          targetLabel: __name__
+          replacement: 'api_gateway_request_duration_seconds_$1'
+
+        # Add service label to all metrics
+        - sourceLabels: []
+          targetLabel: component
+          replacement: api-gateway
+
+        # Normalize path labels to reduce cardinality
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/users/[0-9]+'
+          targetLabel: path
+          replacement: '/api/v1/users/:id'
+
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/orders/[0-9]+'
+          targetLabel: path
+          replacement: '/api/v1/orders/:id'
+
+        # Drop metrics with empty job label
+        - sourceLabels: [job]
+          regex: ''
+          action: drop
+
+        # Limit label value length
+        - sourceLabels: [error_message]
+          regex: '(.{0,100}).*'
+          targetLabel: error_message
+          replacement: '$1'
+
+    # Health check endpoint (optional, for availability monitoring)
+    - port: http
+      path: /health
+      interval: 30s
+      scrapeTimeout: 5s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: __metrics_path__
+          replacement: /health
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+  # Target labels from service
+  targetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+    - app.kubernetes.io/component
+
+  # Pod target labels
+  podTargetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+
+  # Sample limit per scrape
+  sampleLimit: 10000
+
+  # Target limit
+  targetLimit: 100
+
+  # Label limit per metric
+  labelLimit: 50
+
+  # Label name length limit
+  labelNameLengthLimit: 256
+
+  # Label value length limit
+  labelValueLengthLimit: 2048
+
+  # Keep dropped targets for debugging
+  # attachMetadata:
+  #   node: true

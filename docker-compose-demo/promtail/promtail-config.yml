@@ -1,0 +1,101 @@
+# =============================================================================
+# Promtail Configuration for KubeAI-Ops Demo
+# =============================================================================
+# Collects logs from Docker containers and ships them to Loki.
+# =============================================================================
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+# Position file - tracks what has been read
+positions:
+  filename: /positions/positions.yaml
+
+# Loki client configuration
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+    tenant_id: demo
+    batchwait: 1s
+    batchsize: 1048576
+    timeout: 10s
+
+# =============================================================================
+# Scrape Configurations
+# =============================================================================
+scrape_configs:
+  # ---------------------------------------------------------------------------
+  # Docker Container Logs
+  # ---------------------------------------------------------------------------
+  - job_name: docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+        filters:
+          - name: label
+            values: ["logging=promtail"]
+    relabel_configs:
+      # Keep only containers with logging=promtail label
+      - source_labels: ['__meta_docker_container_label_logging']
+        regex: promtail
+        action: keep
+
+      # Set container name as label
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(.*)'
+        target_label: container
+        replacement: '$1'
+
+      # Set app label from container label
+      - source_labels: ['__meta_docker_container_label_app']
+        target_label: app
+
+      # Set job name
+      - target_label: job
+        replacement: docker-logs
+
+      # Set environment
+      - target_label: environment
+        replacement: docker-demo
+
+    pipeline_stages:
+      # Try to parse JSON logs
+      - json:
+          expressions:
+            level: level
+            message: message
+            timestamp: timestamp
+            logger: logger
+            trace_id: trace_id
+            span_id: span_id
+            service: service
+            error: error
+            stack_trace: stack_trace
+          source: output
+
+      # If JSON parsing succeeds, use extracted timestamp
+      - timestamp:
+          source: timestamp
+          format: RFC3339Nano
+          fallback_formats:
+            - RFC3339
+            - "2006-01-02T15:04:05.000Z07:00"
+            - "2006-01-02 15:04:05"
+
+      # Set labels from extracted fields
+      - labels:
+          level:
+          logger:
+          trace_id:
+
+      # Output the message field if available, otherwise original log line
+      - output:
+          source: message
+
+  # ---------------------------------------------------------------------------
+  # Sample App Specific Pipeline - REMOVED
+  # ---------------------------------------------------------------------------
+  # The static config below was removed because:
+  # 1. It references /var/log/sample-app/*.log which doesn't exist
+  # 2. The Docker job above properly scrapes container logs via docker_sd_configs
+  # ---------------------------------------------------------------------------

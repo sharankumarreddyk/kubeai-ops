@@ -1,0 +1,31 @@
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sRequiredProbes
+metadata:
+  name: require-probes
+  annotations:
+    description: Requires containers to have liveness and readiness probes configured
+spec:
+  enforcementAction: dryrun
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+      - apiGroups: ["apps"]
+        kinds: ["Deployment", "StatefulSet", "DaemonSet"]
+    excludedNamespaces:
+      - kube-system
+      - kube-public
+      - kube-node-lease
+      - gatekeeper-system
+      - cert-manager
+      - ingress-nginx
+  parameters:
+    probes:
+      - livenessProbe
+      - readinessProbe
+    exemptImages:
+      - gcr.io/gke-release/
+      - k8s.gcr.io/
+      - registry.k8s.io/
+      - busybox
+      - alpine

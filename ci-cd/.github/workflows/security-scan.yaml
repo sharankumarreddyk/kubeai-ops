@@ -1,0 +1,948 @@
+name: Security Scanning
+
+on:
+  schedule:
+    - cron: '0 2 * * *'  # Nightly at 2 AM UTC
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      scan_type:
+        description: 'Type of scan to run'
+        required: false
+        type: choice
+        options:
+          - all
+          - container
+          - dependency
+          - secret
+          - infrastructure
+          - sast
+        default: all
+      create_issues:
+        description: 'Create GitHub issues for findings'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+  security-events: write
+  issues: write
+  packages: read
+
+env:
+  AWS_REGION: 'us-east-1'
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  TRIVY_SEVERITY: 'CRITICAL,HIGH'
+  GRYPE_SEVERITY: 'critical,high'
+
+jobs:
+  container-scan:
+    name: Container Security Scan
+    runs-on: ubuntu-latest
+    if: github.event.inputs.scan_type == 'all' || github.event.inputs.scan_type == 'container' || github.event_name != 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - api-gateway
+          - order-service
+          - notification-service
+          - user-service
+          - inventory-service
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Pull latest image
+        id: pull
+        run: |
+          IMAGE="${{ env.ECR_REGISTRY }}/${{ matrix.image }}:latest"
+          if docker pull "$IMAGE" 2>/dev/null; then
+            echo "image=$IMAGE" >> $GITHUB_OUTPUT
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "Image $IMAGE not found, skipping"
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+        continue-on-error: true
+
+      - name: Run Trivy vulnerability scanner
+        if: steps.pull.outputs.exists == 'true'
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ steps.pull.outputs.image }}
+          format: 'sarif'
+          output: 'trivy-${{ matrix.image }}.sarif'
+          severity: ${{ env.TRIVY_SEVERITY }}
+          vuln-type: 'os,library'
+          ignore-unfixed: true
+
+      - name: Run Trivy for JSON output
+        if: steps.pull.outputs.exists == 'true'
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ steps.pull.outputs.image }}
+          format: 'json'
+          output: 'trivy-${{ matrix.image }}.json'
+          severity: ${{ env.TRIVY_SEVERITY }}
+          vuln-type: 'os,library'
+          ignore-unfixed: true
+
+      - name: Upload Trivy SARIF to GitHub Security
+        if: steps.pull.outputs.exists == 'true'
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'trivy-${{ matrix.image }}.sarif'
+          category: 'trivy-${{ matrix.image }}'
+
+      - name: Install Grype
+        if: steps.pull.outputs.exists == 'true'
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b /usr/local/bin
+
+      - name: Run Grype scanner
+        if: steps.pull.outputs.exists == 'true'
+        run: |
+          grype ${{ steps.pull.outputs.image }} \
+            --output sarif \
+            --file grype-${{ matrix.image }}.sarif \
+            --fail-on critical \
+            --only-fixed
+        continue-on-error: true
+
+      - name: Run Grype for JSON output
+        if: steps.pull.outputs.exists == 'true'
+        run: |
+          grype ${{ steps.pull.outputs.image }} \
+            --output json \
+            --file grype-${{ matrix.image }}.json \
+            --only-fixed
+        continue-on-error: true
+
+      - name: Upload Grype SARIF to GitHub Security
+        if: steps.pull.outputs.exists == 'true'
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: 'grype-${{ matrix.image }}.sarif'
+          category: 'grype-${{ matrix.image }}'
+        continue-on-error: true
+
+      - name: Upload scan artifacts
+        if: steps.pull.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-scan-${{ matrix.image }}
+          path: |
+            trivy-${{ matrix.image }}.sarif
+            trivy-${{ matrix.image }}.json
+            grype-${{ matrix.image }}.sarif
+            grype-${{ matrix.image }}.json
+          retention-days: 30
+
+  dependency-scan:
+    name: Dependency Security Scan
+    runs-on: ubuntu-latest
+    if: github.event.inputs.scan_type == 'all' || github.event.inputs.scan_type == 'dependency' || github.event_name != 'workflow_dispatch'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('**/requirements*.txt') }}
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+
+      - name: Install pip-audit
+        run: pip install pip-audit safety
+
+      - name: Run pip-audit on Python dependencies
+        id: pip-audit
+        run: |
+          mkdir -p reports/python
+
+          # Find all requirements files
+          find . -name "requirements*.txt" -type f | while read req_file; do
+            service_name=$(dirname "$req_file" | sed 's|^\./||' | tr '/' '-')
+            echo "Scanning: $req_file"
+
+            pip-audit \
+              --requirement "$req_file" \
+              --format json \
+              --output "reports/python/pip-audit-${service_name}.json" \
+              --ignore-vuln GHSA-xxxx-xxxx-xxxx \
+              2>&1 || true
+
+            pip-audit \
+              --requirement "$req_file" \
+              --format columns \
+              2>&1 | tee -a "reports/python/pip-audit-${service_name}.txt" || true
+          done
+        continue-on-error: true
+
+      - name: Run Safety check
+        run: |
+          find . -name "requirements*.txt" -type f | while read req_file; do
+            service_name=$(dirname "$req_file" | sed 's|^\./||' | tr '/' '-')
+            echo "Safety check: $req_file"
+
+            safety check \
+              --file "$req_file" \
+              --json \
+              --output "reports/python/safety-${service_name}.json" \
+              2>&1 || true
+          done
+        continue-on-error: true
+
+      - name: Run npm audit on Node dependencies
+        id: npm-audit
+        run: |
+          mkdir -p reports/node
+
+          # Find all package.json files
+          find . -name "package.json" -not -path "*/node_modules/*" -type f | while read pkg_file; do
+            dir=$(dirname "$pkg_file")
+            service_name=$(echo "$dir" | sed 's|^\./||' | tr '/' '-')
+
+            if [[ -f "${dir}/package-lock.json" ]]; then
+              echo "Scanning: $pkg_file"
+              cd "$dir"
+
+              npm audit \
+                --json \
+                > "../reports/node/npm-audit-${service_name}.json" 2>&1 || true
+
+              npm audit \
+                --audit-level=high \
+                > "../reports/node/npm-audit-${service_name}.txt" 2>&1 || true
+
+              cd - > /dev/null
+            fi
+          done
+        continue-on-error: true
+
+      - name: Check for known CVEs
+        id: cve-check
+        run: |
+          mkdir -p reports/cve
+
+          # Aggregate findings
+          critical_count=0
+          high_count=0
+
+          # Parse pip-audit results
+          for json_file in reports/python/pip-audit-*.json; do
+            if [[ -f "$json_file" ]]; then
+              count=$(jq '[.dependencies[]? | select(.vulns[]?.id | startswith("CVE-")) | .vulns[] | select(.fix_versions != [])] | length' "$json_file" 2>/dev/null || echo 0)
+              critical_count=$((critical_count + count))
+            fi
+          done
+
+          # Parse npm audit results
+          for json_file in reports/node/npm-audit-*.json; do
+            if [[ -f "$json_file" ]]; then
+              high=$(jq '.metadata.vulnerabilities.high // 0' "$json_file" 2>/dev/null || echo 0)
+              critical=$(jq '.metadata.vulnerabilities.critical // 0' "$json_file" 2>/dev/null || echo 0)
+              critical_count=$((critical_count + critical))
+              high_count=$((high_count + high))
+            fi
+          done
+
+          echo "critical_count=$critical_count" >> $GITHUB_OUTPUT
+          echo "high_count=$high_count" >> $GITHUB_OUTPUT
+
+          # Generate summary
+          cat > reports/cve/summary.json << EOF
+          {
+            "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "critical_vulnerabilities": $critical_count,
+            "high_vulnerabilities": $high_count,
+            "scan_type": "dependency"
+          }
+          EOF
+
+      - name: Create GitHub issues for critical findings
+        if: (github.event.inputs.create_issues == 'true' || github.event_name != 'workflow_dispatch') && steps.cve-check.outputs.critical_count != '0'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+
+            // Check for existing open issue
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'security,dependency-vulnerability'
+            });
+
+            const existingIssue = issues.find(i => i.title.includes('Critical Dependency Vulnerabilities'));
+
+            const body = `## Critical Dependency Vulnerabilities Detected
+
+            **Scan Date:** ${new Date().toISOString()}
+            **Critical Findings:** ${{ steps.cve-check.outputs.critical_count }}
+            **High Findings:** ${{ steps.cve-check.outputs.high_count }}
+
+            ### Action Required
+            - Review the dependency scan artifacts in the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            - Update affected dependencies to patched versions
+            - Run security scans again to verify fixes
+
+            ### Affected Components
+            Check the workflow artifacts for detailed vulnerability reports.
+
+            ---
+            *This issue was automatically created by the security scanning workflow.*`;
+
+            if (existingIssue) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existingIssue.number,
+                body: `### Updated Scan Results\n\n${body}`
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: '🚨 Critical Dependency Vulnerabilities Detected',
+                body: body,
+                labels: ['security', 'dependency-vulnerability', 'priority:critical']
+              });
+            }
+
+      - name: Upload dependency scan artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-scan-results
+          path: reports/
+          retention-days: 30
+
+  secret-scan:
+    name: Secret Detection Scan
+    runs-on: ubuntu-latest
+    if: github.event.inputs.scan_type == 'all' || github.event.inputs.scan_type == 'secret' || github.event_name != 'workflow_dispatch'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for secret scanning
+
+      - name: Run gitleaks
+        id: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+        with:
+          args: --verbose --redact
+        continue-on-error: true
+
+      - name: Install truffleHog
+        run: |
+          pip install truffleHog3
+
+      - name: Run truffleHog
+        id: trufflehog
+        run: |
+          mkdir -p reports/secrets
+
+          trufflehog3 \
+            --format json \
+            --output reports/secrets/trufflehog.json \
+            . \
+            2>&1 || true
+
+          trufflehog3 \
+            --format text \
+            . \
+            > reports/secrets/trufflehog.txt \
+            2>&1 || true
+
+          # Check for findings
+          if [[ -f "reports/secrets/trufflehog.json" ]]; then
+            findings=$(jq 'length' reports/secrets/trufflehog.json 2>/dev/null || echo 0)
+            echo "findings=$findings" >> $GITHUB_OUTPUT
+          else
+            echo "findings=0" >> $GITHUB_OUTPUT
+          fi
+        continue-on-error: true
+
+      - name: Check for detected secrets
+        id: secret-check
+        run: |
+          secrets_found=false
+
+          # Check gitleaks results
+          if [[ "${{ steps.gitleaks.outcome }}" == "failure" ]]; then
+            secrets_found=true
+          fi
+
+          # Check trufflehog results
+          if [[ "${{ steps.trufflehog.outputs.findings }}" != "0" ]]; then
+            secrets_found=true
+          fi
+
+          echo "secrets_found=$secrets_found" >> $GITHUB_OUTPUT
+
+          if [[ "$secrets_found" == "true" ]]; then
+            echo "::error::Secrets detected in repository!"
+          fi
+
+      - name: Upload secret scan artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: secret-scan-results
+          path: reports/secrets/
+          retention-days: 7
+
+      - name: Fail on detected secrets
+        if: steps.secret-check.outputs.secrets_found == 'true'
+        run: |
+          echo "Secrets were detected in the repository. Please review and remediate."
+          exit 1
+
+  infrastructure-scan:
+    name: Infrastructure Security Scan
+    runs-on: ubuntu-latest
+    if: github.event.inputs.scan_type == 'all' || github.event.inputs.scan_type == 'infrastructure' || github.event_name != 'workflow_dispatch'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ secrets.EKS_CLUSTER_NAME }} \
+            --region ${{ env.AWS_REGION }}
+        continue-on-error: true
+
+      - name: Install kube-bench
+        run: |
+          curl -L https://github.com/aquasecurity/kube-bench/releases/download/v0.7.0/kube-bench_0.7.0_linux_amd64.tar.gz | tar xz
+          sudo mv kube-bench /usr/local/bin/
+
+      - name: Run kube-bench
+        id: kube-bench
+        run: |
+          mkdir -p reports/infrastructure
+
+          # Run kube-bench against EKS
+          kube-bench run \
+            --config-dir ./cfg \
+            --config ./cfg/config.yaml \
+            --json \
+            > reports/infrastructure/kube-bench.json \
+            2>&1 || true
+
+          kube-bench run \
+            --config-dir ./cfg \
+            --config ./cfg/config.yaml \
+            > reports/infrastructure/kube-bench.txt \
+            2>&1 || true
+        continue-on-error: true
+
+      - name: Install Polaris
+        run: |
+          curl -L https://github.com/FairwindsOps/polaris/releases/download/8.5.0/polaris_linux_amd64.tar.gz | tar xz
+          sudo mv polaris /usr/local/bin/
+
+      - name: Run Polaris audit
+        id: polaris
+        run: |
+          # Audit Kubernetes manifests
+          polaris audit \
+            --audit-path ./kubernetes \
+            --format json \
+            --output-file reports/infrastructure/polaris.json \
+            2>&1 || true
+
+          polaris audit \
+            --audit-path ./kubernetes \
+            --format pretty \
+            > reports/infrastructure/polaris.txt \
+            2>&1 || true
+
+          # Extract score
+          if [[ -f "reports/infrastructure/polaris.json" ]]; then
+            score=$(jq '.score // 0' reports/infrastructure/polaris.json)
+            echo "score=$score" >> $GITHUB_OUTPUT
+          fi
+        continue-on-error: true
+
+      - name: Run aws-nuke dry-run
+        id: aws-nuke
+        run: |
+          # Create aws-nuke config
+          cat > aws-nuke-config.yaml << EOF
+          regions:
+            - ${{ env.AWS_REGION }}
+            - global
+
+          account-blocklist:
+            - "000000000000"  # Placeholder for production account
+
+          accounts:
+            "${{ secrets.AWS_ACCOUNT_ID }}":
+              filters:
+                IAMRole:
+                  - type: "glob"
+                    value: "GitHubActions*"
+                IAMRolePolicyAttachment:
+                  - type: "glob"
+                    value: "GitHubActions*"
+          EOF
+
+          # Install aws-nuke
+          curl -L https://github.com/rebuy-de/aws-nuke/releases/download/v2.25.0/aws-nuke-v2.25.0-linux-amd64.tar.gz | tar xz
+          sudo mv aws-nuke-v2.25.0-linux-amd64 /usr/local/bin/aws-nuke
+
+          # Run dry-run for resource audit
+          aws-nuke \
+            --config aws-nuke-config.yaml \
+            --profile default \
+            --no-dry-run=false \
+            > reports/infrastructure/aws-nuke-audit.txt \
+            2>&1 || true
+        continue-on-error: true
+
+      - name: Upload infrastructure scan artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-scan-results
+          path: reports/infrastructure/
+          retention-days: 30
+
+  sast-scan:
+    name: Static Application Security Testing
+    runs-on: ubuntu-latest
+    if: github.event.inputs.scan_type == 'all' || github.event.inputs.scan_type == 'sast' || github.event_name != 'workflow_dispatch'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run Semgrep
+        id: semgrep
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/security-audit
+            p/secrets
+            p/python
+            p/javascript
+            p/typescript
+            p/docker
+            p/terraform
+          generateSarif: true
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        continue-on-error: true
+
+      - name: Upload Semgrep SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+        continue-on-error: true
+
+      - name: Install Bandit
+        run: pip install bandit[toml]
+
+      - name: Run Bandit for Python
+        id: bandit
+        run: |
+          mkdir -p reports/sast
+
+          # Find Python files and run Bandit
+          bandit \
+            --recursive \
+            --format json \
+            --output reports/sast/bandit.json \
+            --exclude "**/test*,**/.venv,**/venv" \
+            . \
+            2>&1 || true
+
+          bandit \
+            --recursive \
+            --format sarif \
+            --output reports/sast/bandit.sarif \
+            --exclude "**/test*,**/.venv,**/venv" \
+            . \
+            2>&1 || true
+
+          bandit \
+            --recursive \
+            --format txt \
+            --exclude "**/test*,**/.venv,**/venv" \
+            . \
+            > reports/sast/bandit.txt \
+            2>&1 || true
+        continue-on-error: true
+
+      - name: Upload Bandit SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: reports/sast/bandit.sarif
+          category: bandit
+        continue-on-error: true
+
+      - name: Upload SAST artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sast-scan-results
+          path: |
+            reports/sast/
+            semgrep.sarif
+          retention-days: 30
+
+  report:
+    name: Security Report Generation
+    runs-on: ubuntu-latest
+    needs: [container-scan, dependency-scan, secret-scan, infrastructure-scan, sast-scan]
+    if: always()
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all scan artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: scan-results
+
+      - name: Generate security dashboard
+        id: dashboard
+        run: |
+          mkdir -p reports/dashboard
+
+          # Initialize counters
+          total_critical=0
+          total_high=0
+          total_medium=0
+          total_low=0
+
+          # Aggregate container scan results
+          for dir in scan-results/container-scan-*/; do
+            if [[ -d "$dir" ]]; then
+              for json_file in "${dir}"trivy-*.json; do
+                if [[ -f "$json_file" ]]; then
+                  critical=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' "$json_file" 2>/dev/null || echo 0)
+                  high=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' "$json_file" 2>/dev/null || echo 0)
+                  total_critical=$((total_critical + critical))
+                  total_high=$((total_high + high))
+                fi
+              done
+            fi
+          done
+
+          # Aggregate dependency scan results
+          if [[ -d "scan-results/dependency-scan-results" ]]; then
+            for json_file in scan-results/dependency-scan-results/python/pip-audit-*.json; do
+              if [[ -f "$json_file" ]]; then
+                vulns=$(jq '[.dependencies[]?.vulns[]?] | length' "$json_file" 2>/dev/null || echo 0)
+                total_high=$((total_high + vulns))
+              fi
+            done
+          fi
+
+          # Calculate risk score (0-100)
+          risk_score=$((100 - (total_critical * 20) - (total_high * 5)))
+          if [[ $risk_score -lt 0 ]]; then risk_score=0; fi
+
+          # Determine risk level
+          if [[ $risk_score -ge 80 ]]; then
+            risk_level="LOW"
+          elif [[ $risk_score -ge 60 ]]; then
+            risk_level="MEDIUM"
+          elif [[ $risk_score -ge 40 ]]; then
+            risk_level="HIGH"
+          else
+            risk_level="CRITICAL"
+          fi
+
+          echo "total_critical=$total_critical" >> $GITHUB_OUTPUT
+          echo "total_high=$total_high" >> $GITHUB_OUTPUT
+          echo "risk_score=$risk_score" >> $GITHUB_OUTPUT
+          echo "risk_level=$risk_level" >> $GITHUB_OUTPUT
+
+          # Generate dashboard JSON
+          cat > reports/dashboard/security-dashboard.json << EOF
+          {
+            "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "repository": "${{ github.repository }}",
+            "commit": "${{ github.sha }}",
+            "risk_score": $risk_score,
+            "risk_level": "$risk_level",
+            "vulnerabilities": {
+              "critical": $total_critical,
+              "high": $total_high,
+              "medium": $total_medium,
+              "low": $total_low
+            },
+            "scan_results": {
+              "container_scan": "${{ needs.container-scan.result }}",
+              "dependency_scan": "${{ needs.dependency-scan.result }}",
+              "secret_scan": "${{ needs.secret-scan.result }}",
+              "infrastructure_scan": "${{ needs.infrastructure-scan.result }}",
+              "sast_scan": "${{ needs.sast-scan.result }}"
+            }
+          }
+          EOF
+
+      - name: Generate GitHub Step Summary
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << EOF
+          ## Security Scan Report
+
+          **Generated:** $(date -u +%Y-%m-%dT%H:%M:%SZ)
+          **Repository:** ${{ github.repository }}
+          **Commit:** \`${{ github.sha }}\`
+
+          ### Risk Assessment
+
+          | Metric | Value |
+          |--------|-------|
+          | Risk Score | ${{ steps.dashboard.outputs.risk_score }}/100 |
+          | Risk Level | ${{ steps.dashboard.outputs.risk_level }} |
+          | Critical Vulnerabilities | ${{ steps.dashboard.outputs.total_critical }} |
+          | High Vulnerabilities | ${{ steps.dashboard.outputs.total_high }} |
+
+          ### Scan Results
+
+          | Scan Type | Status |
+          |-----------|--------|
+          | Container Scan | ${{ needs.container-scan.result }} |
+          | Dependency Scan | ${{ needs.dependency-scan.result }} |
+          | Secret Scan | ${{ needs.secret-scan.result }} |
+          | Infrastructure Scan | ${{ needs.infrastructure-scan.result }} |
+          | SAST Scan | ${{ needs.sast-scan.result }} |
+
+          ---
+          *View detailed results in the workflow artifacts.*
+          EOF
+
+      - name: Upload dashboard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-dashboard
+          path: reports/dashboard/
+          retention-days: 90
+
+      - name: Send weekly security report email
+        if: github.event_name == 'schedule'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: ${{ secrets.SMTP_SERVER }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: "Weekly Security Report - ${{ github.repository }}"
+          to: ${{ secrets.SECURITY_TEAM_EMAIL }}
+          from: "Security Scanner <security@company.com>"
+          body: |
+            Weekly Security Scan Report
+            ===========================
+
+            Repository: ${{ github.repository }}
+            Scan Date: $(date -u +%Y-%m-%d)
+
+            Risk Assessment
+            ---------------
+            Risk Score: ${{ steps.dashboard.outputs.risk_score }}/100
+            Risk Level: ${{ steps.dashboard.outputs.risk_level }}
+
+            Vulnerability Summary
+            ---------------------
+            Critical: ${{ steps.dashboard.outputs.total_critical }}
+            High: ${{ steps.dashboard.outputs.total_high }}
+
+            Scan Results
+            ------------
+            Container Scan: ${{ needs.container-scan.result }}
+            Dependency Scan: ${{ needs.dependency-scan.result }}
+            Secret Scan: ${{ needs.secret-scan.result }}
+            Infrastructure Scan: ${{ needs.infrastructure-scan.result }}
+            SAST Scan: ${{ needs.sast-scan.result }}
+
+            View full report:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        continue-on-error: true
+
+      - name: Create GitHub issues for new findings
+        if: (github.event.inputs.create_issues == 'true' || github.event_name != 'workflow_dispatch') && (steps.dashboard.outputs.total_critical != '0' || steps.dashboard.outputs.risk_level == 'CRITICAL')
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+
+            // Check for existing security tracking issue
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'security,automated-scan'
+            });
+
+            const dashboard = JSON.parse(fs.readFileSync('reports/dashboard/security-dashboard.json', 'utf8'));
+
+            const body = `## Security Scan Findings - ${new Date().toISOString().split('T')[0]}
+
+            ### Risk Assessment
+            - **Risk Score:** ${dashboard.risk_score}/100
+            - **Risk Level:** ${dashboard.risk_level}
+
+            ### Vulnerability Summary
+            | Severity | Count |
+            |----------|-------|
+            | Critical | ${dashboard.vulnerabilities.critical} |
+            | High | ${dashboard.vulnerabilities.high} |
+            | Medium | ${dashboard.vulnerabilities.medium} |
+            | Low | ${dashboard.vulnerabilities.low} |
+
+            ### Scan Status
+            | Scan | Result |
+            |------|--------|
+            | Container | ${dashboard.scan_results.container_scan} |
+            | Dependency | ${dashboard.scan_results.dependency_scan} |
+            | Secret | ${dashboard.scan_results.secret_scan} |
+            | Infrastructure | ${dashboard.scan_results.infrastructure_scan} |
+            | SAST | ${dashboard.scan_results.sast_scan} |
+
+            ### Actions Required
+            1. Review critical and high severity findings
+            2. Prioritize remediation based on exploitability
+            3. Update dependencies to patched versions
+            4. Close this issue once all findings are addressed
+
+            **Workflow Run:** [View Details](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+            ---
+            *This issue was automatically created by the security scanning workflow.*`;
+
+            const existingIssue = issues.find(i => i.title.includes('Security Scan Findings'));
+
+            if (existingIssue) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existingIssue.number,
+                body: `### New Scan Results\n\n${body}`
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `🔒 Security Scan Findings - ${new Date().toISOString().split('T')[0]}`,
+                body: body,
+                labels: ['security', 'automated-scan', `risk:${dashboard.risk_level.toLowerCase()}`]
+              });
+            }
+
+      - name: Post summary to Slack
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "text": "Security Scan Complete",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "Security Scan Report"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Repository:*\n${{ github.repository }}"},
+                    {"type": "mrkdwn", "text": "*Risk Level:*\n${{ steps.dashboard.outputs.risk_level }}"}
+                  ]
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Risk Score:*\n${{ steps.dashboard.outputs.risk_score }}/100"},
+                    {"type": "mrkdwn", "text": "*Critical Issues:*\n${{ steps.dashboard.outputs.total_critical }}"}
+                  ]
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Container Scan:*\n${{ needs.container-scan.result }}"},
+                    {"type": "mrkdwn", "text": "*Dependency Scan:*\n${{ needs.dependency-scan.result }}"},
+                    {"type": "mrkdwn", "text": "*Secret Scan:*\n${{ needs.secret-scan.result }}"},
+                    {"type": "mrkdwn", "text": "*Infrastructure Scan:*\n${{ needs.infrastructure-scan.result }}"},
+                    {"type": "mrkdwn", "text": "*SAST Scan:*\n${{ needs.sast-scan.result }}"}
+                  ]
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {"type": "plain_text", "text": "View Full Report"},
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+        continue-on-error: true

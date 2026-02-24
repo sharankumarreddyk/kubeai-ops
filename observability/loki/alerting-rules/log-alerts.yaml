@@ -1,0 +1,386 @@
+# Loki Alerting Rules - Log-Based Alerts
+# These rules trigger alerts based on log patterns using LogQL
+# Documentation: https://grafana.com/docs/loki/latest/rules/
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-alerting-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/component: ruler
+    loki.grafana.com/rules: "true"
+data:
+  log-alerts.yaml: |
+    groups:
+      # High error rate alerts
+      - name: high_error_rate_alerts
+        interval: 1m
+        rules:
+          - alert: HighErrorLogRate
+            expr: |
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} | level="error" [5m])
+              ) > 1
+            for: 5m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "High error log rate in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} in namespace {{ $labels.namespace }} is generating more than 1 error log per second. Current rate: {{ $value | humanize }}/s"
+              runbook_url: "https://runbooks.example.com/high-error-rate"
+              dashboard_url: "https://grafana.example.com/d/logs/application-logs?var-namespace={{ $labels.namespace }}&var-app={{ $labels.app }}"
+
+          - alert: CriticalErrorLogRate
+            expr: |
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} | level="error" [5m])
+              ) > 10
+            for: 2m
+            labels:
+              severity: critical
+              category: logs
+            annotations:
+              summary: "Critical error log rate in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} in namespace {{ $labels.namespace }} is generating more than 10 errors per second. This indicates a severe issue. Current rate: {{ $value | humanize }}/s"
+              runbook_url: "https://runbooks.example.com/critical-error-rate"
+
+          - alert: ErrorLogSpike
+            expr: |
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} | level="error" [5m])
+              )
+              /
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} | level="error" [1h] offset 5m)
+              ) > 5
+            for: 5m
+            labels:
+              severity: warning
+              category: logs
+            annotations:
+              summary: "Error log spike detected in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Error rate has increased 5x compared to the last hour for {{ $labels.app }} in {{ $labels.namespace }}"
+
+      # Out of memory alerts
+      - name: out_of_memory_alerts
+        interval: 1m
+        rules:
+          - alert: OutOfMemoryErrorDetected
+            expr: |
+              sum by (namespace, app, pod) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(out.?of.?memory|oom|memory.?limit|heap.?space|java.lang.OutOfMemoryError)" [5m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: critical
+              category: memory
+            annotations:
+              summary: "Out of memory error detected in {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} has logged out of memory errors. Immediate investigation required."
+              runbook_url: "https://runbooks.example.com/oom-error"
+
+          - alert: MemoryPressureWarning
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(memory.?pressure|low.?memory|memory.?warning|gc.?overhead)" [10m])
+              ) > 5
+            for: 5m
+            labels:
+              severity: warning
+              category: memory
+            annotations:
+              summary: "Memory pressure detected in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is showing signs of memory pressure. Consider increasing memory limits."
+
+      # Connection timeout alerts
+      - name: connection_timeout_alerts
+        interval: 1m
+        rules:
+          - alert: ConnectionTimeoutPattern
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(connection.?timed?.?out|timeout|ETIMEDOUT|connect.?timeout)" [5m])
+              ) > 10
+            for: 5m
+            labels:
+              severity: warning
+              category: connectivity
+            annotations:
+              summary: "Connection timeout pattern in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is experiencing connection timeouts. This may indicate network issues or downstream service problems. Count: {{ $value }}"
+              runbook_url: "https://runbooks.example.com/connection-timeout"
+
+          - alert: HighConnectionRefused
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(connection.?refused|ECONNREFUSED|cannot.?connect)" [5m])
+              ) > 20
+            for: 2m
+            labels:
+              severity: critical
+              category: connectivity
+            annotations:
+              summary: "High connection refused rate in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is experiencing many connection refused errors. A downstream service may be down."
+
+      # Security event alerts
+      - name: security_alerts
+        interval: 1m
+        rules:
+          - alert: HighAuthenticationFailureRate
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(authentication|login|auth).*(failed|failure|invalid|denied)" [5m])
+              ) > 50
+            for: 5m
+            labels:
+              severity: warning
+              category: security
+            annotations:
+              summary: "High authentication failure rate in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "More than 50 authentication failures in 5 minutes for {{ $labels.app }}. Possible brute force attack or misconfiguration."
+              runbook_url: "https://runbooks.example.com/auth-failures"
+
+          - alert: SuspiciousAuthenticationPattern
+            expr: |
+              sum by (namespace, app, user_id) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(authentication|login).*(failed|failure)" [1m])
+              ) > 10
+            for: 1m
+            labels:
+              severity: critical
+              category: security
+            annotations:
+              summary: "Suspicious authentication pattern detected"
+              description: "User {{ $labels.user_id }} has more than 10 failed authentication attempts in 1 minute for {{ $labels.app }}. Possible credential stuffing attack."
+
+          - alert: UnauthorizedAccessAttempt
+            expr: |
+              sum by (namespace, app, path) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(unauthorized|forbidden|access.?denied|403|401)" [5m])
+              ) > 100
+            for: 5m
+            labels:
+              severity: warning
+              category: security
+            annotations:
+              summary: "High unauthorized access attempts in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Many unauthorized access attempts detected for path {{ $labels.path }}. Count: {{ $value }}"
+
+          - alert: SQLInjectionAttemptDetected
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(sql.?injection|' OR '|'; DROP|UNION SELECT|script>|<script)" [5m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: critical
+              category: security
+            annotations:
+              summary: "Potential SQL injection attempt detected"
+              description: "Suspicious SQL injection pattern detected in logs for {{ $labels.app }} in {{ $labels.namespace }}. Immediate investigation required."
+              runbook_url: "https://runbooks.example.com/sql-injection"
+
+      # Panic and fatal log alerts
+      - name: panic_fatal_alerts
+        interval: 30s
+        rules:
+          - alert: PanicLogDetected
+            expr: |
+              sum by (namespace, app, pod) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(panic:|PANIC|runtime error|goroutine.*panic)" [1m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: critical
+              category: stability
+            annotations:
+              summary: "Panic detected in {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "A panic condition has been detected in pod {{ $labels.pod }}. The application may have crashed or be in an unstable state."
+              runbook_url: "https://runbooks.example.com/panic-detected"
+
+          - alert: FatalLogDetected
+            expr: |
+              sum by (namespace, app, pod) (
+                count_over_time({job="kubernetes-pods"} | level=~"fatal|FATAL" [1m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: critical
+              category: stability
+            annotations:
+              summary: "Fatal log detected in {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "A fatal log entry has been detected in pod {{ $labels.pod }}. The application is likely shutting down."
+
+          - alert: UnhandledExceptionDetected
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(unhandled.?exception|uncaught.?exception|NullPointerException|SegmentationFault)" [5m])
+              ) > 5
+            for: 5m
+            labels:
+              severity: warning
+              category: stability
+            annotations:
+              summary: "Unhandled exceptions in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Multiple unhandled exceptions detected in {{ $labels.app }}. Review application error handling."
+
+      # Database connection alerts
+      - name: database_alerts
+        interval: 1m
+        rules:
+          - alert: DatabaseConnectionError
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(database|db|mysql|postgres|mongodb).*(connection|connect).*(error|failed|refused|timeout)" [5m])
+              ) > 10
+            for: 2m
+            labels:
+              severity: critical
+              category: database
+            annotations:
+              summary: "Database connection errors in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is experiencing database connection issues. Count: {{ $value }} errors in 5 minutes."
+              runbook_url: "https://runbooks.example.com/db-connection-error"
+
+          - alert: DatabasePoolExhausted
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(connection.?pool|pool).*(exhaust|empty|timeout|max|no.?available)" [5m])
+              ) > 5
+            for: 5m
+            labels:
+              severity: warning
+              category: database
+            annotations:
+              summary: "Database connection pool exhausted in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "The database connection pool is exhausted. Consider increasing pool size or investigating connection leaks."
+
+          - alert: DatabaseQueryError
+            expr: |
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} |~ "(?i)(query|sql).*(error|failed|exception)" [5m])
+              ) > 0.5
+            for: 5m
+            labels:
+              severity: warning
+              category: database
+            annotations:
+              summary: "High database query error rate in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is experiencing a high rate of database query errors."
+
+          - alert: DatabaseDeadlockDetected
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(deadlock|lock.?wait.?timeout|could.?not.?obtain.?lock)" [5m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: critical
+              category: database
+            annotations:
+              summary: "Database deadlock detected in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "A database deadlock has been detected. This may cause transaction failures and data inconsistencies."
+
+      # Log volume alerts
+      - name: log_volume_alerts
+        interval: 5m
+        rules:
+          - alert: ExcessiveLogVolume
+            expr: |
+              sum by (namespace, app) (
+                bytes_over_time({job="kubernetes-pods"} [1h])
+              ) > 5e9
+            for: 30m
+            labels:
+              severity: warning
+              category: cost
+            annotations:
+              summary: "Excessive log volume from {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is generating more than 5GB of logs per hour. Current: {{ $value | humanizeBytes }}/hour. Consider reducing log verbosity."
+
+          - alert: LogVolumeSpike
+            expr: |
+              sum by (namespace, app) (
+                bytes_over_time({job="kubernetes-pods"} [1h])
+              )
+              /
+              sum by (namespace, app) (
+                bytes_over_time({job="kubernetes-pods"} [1h] offset 1h)
+              ) > 10
+            for: 30m
+            labels:
+              severity: warning
+              category: cost
+            annotations:
+              summary: "Log volume spike in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Log volume has increased 10x compared to the previous hour. This may indicate a problem or misconfiguration."
+
+      # Service availability alerts
+      - name: service_availability_alerts
+        interval: 1m
+        rules:
+          - alert: ServiceStartupFailure
+            expr: |
+              sum by (namespace, app, pod) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(startup|initialization).*(failed|error|exception)" [5m])
+              ) > 0
+            for: 0m
+            labels:
+              severity: critical
+              category: availability
+            annotations:
+              summary: "Service startup failure in {{ $labels.namespace }}/{{ $labels.pod }}"
+              description: "Pod {{ $labels.pod }} failed to start properly. Check logs for detailed error messages."
+
+          - alert: HealthCheckFailure
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(health.?check|liveness|readiness).*(failed|unhealthy|error)" [5m])
+              ) > 10
+            for: 5m
+            labels:
+              severity: warning
+              category: availability
+            annotations:
+              summary: "Health check failures in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Application {{ $labels.app }} is reporting health check failures. It may become unavailable soon."
+
+          - alert: CircuitBreakerOpen
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(circuit.?breaker|circuit.?open|fallback.?triggered)" [5m])
+              ) > 5
+            for: 5m
+            labels:
+              severity: warning
+              category: availability
+            annotations:
+              summary: "Circuit breaker open in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Circuit breaker for service {{ $labels.service }} is open, indicating downstream service issues."
+
+      # Trace correlation alerts
+      - name: trace_correlation_alerts
+        interval: 5m
+        rules:
+          - alert: LowTraceIdCoverage
+            expr: |
+              (
+                sum by (namespace, app) (
+                  count_over_time({job="kubernetes-pods"} | json | trace_id!="" [1h])
+                )
+                /
+                sum by (namespace, app) (
+                  count_over_time({job="kubernetes-pods"} [1h])
+                )
+              ) * 100 < 50
+            for: 1h
+            labels:
+              severity: info
+              category: observability
+            annotations:
+              summary: "Low trace ID coverage in {{ $labels.namespace }}/{{ $labels.app }}"
+              description: "Less than 50% of logs have trace IDs. Consider improving instrumentation for better log-trace correlation. Current coverage: {{ $value | humanize }}%"

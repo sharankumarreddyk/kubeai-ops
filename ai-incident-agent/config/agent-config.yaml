@@ -1,0 +1,334 @@
+# AI Incident Agent Configuration
+# This file contains all configuration settings for the AI-powered incident response agent
+
+# AI Engine Configuration
+ai_engine:
+  # Backend selection: "mock" for testing, "claude" for production
+  backend: "mock"
+
+  # Mock backend configuration (for testing/development)
+  mock:
+    response_delay: 0.5  # Simulated response delay in seconds
+    confidence_range:
+      min: 0.7
+      max: 0.95
+    scenarios:
+      - name: "high_cpu"
+        probability: 0.3
+        suggested_actions:
+          - "scale_deployment"
+          - "restart_pods"
+      - name: "memory_leak"
+        probability: 0.2
+        suggested_actions:
+          - "restart_pods"
+          - "rollback_deployment"
+      - name: "network_issue"
+        probability: 0.15
+        suggested_actions:
+          - "check_network_policies"
+          - "restart_network_pods"
+      - name: "disk_pressure"
+        probability: 0.1
+        suggested_actions:
+          - "cleanup_logs"
+          - "expand_pvc"
+      - name: "unknown"
+        probability: 0.25
+        suggested_actions:
+          - "collect_diagnostics"
+          - "escalate_to_oncall"
+
+  # Claude backend configuration (for production)
+  claude:
+    model: "claude-sonnet-4-20250514"
+    api_key_env: "ANTHROPIC_API_KEY"  # Reference to environment variable
+    max_tokens: 4096
+    temperature: 0.3
+    system_prompt: |
+      You are an AI incident response agent for a Kubernetes-based platform.
+      Analyze metrics, logs, and events to diagnose issues and suggest remediation actions.
+      Be concise, accurate, and prioritize safety in your recommendations.
+      Always explain your reasoning and confidence level.
+    retry:
+      max_attempts: 3
+      backoff_base: 2.0
+      backoff_max: 30.0
+
+# Prometheus Configuration
+prometheus:
+  url: "http://prometheus-server.monitoring.svc.cluster.local:9090"
+  timeout: 30  # seconds
+  query_lookback: "15m"  # Default lookback period for queries
+  queries:
+    cpu_usage: 'sum(rate(container_cpu_usage_seconds_total{namespace=~"$namespace"}[5m])) by (pod)'
+    memory_usage: 'sum(container_memory_working_set_bytes{namespace=~"$namespace"}) by (pod)'
+    pod_restarts: 'sum(increase(kube_pod_container_status_restarts_total{namespace=~"$namespace"}[1h])) by (pod)'
+    error_rate: 'sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m]))'
+    latency_p99: 'histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service))'
+
+# Loki Configuration
+loki:
+  url: "http://loki.monitoring.svc.cluster.local:3100"
+  timeout: 30  # seconds
+  query_limit: 5000  # Maximum number of log lines to retrieve
+  queries:
+    error_logs: '{namespace=~"$namespace"} |= "error" | json'
+    exception_logs: '{namespace=~"$namespace"} |~ "(?i)(exception|traceback|panic)"'
+    oom_logs: '{namespace=~"$namespace"} |= "OOMKilled"'
+
+# Kubernetes Configuration
+kubernetes:
+  in_cluster: true  # Set to false for local development
+  kubeconfig: "~/.kube/config"  # Used when in_cluster is false
+  namespace: "default"  # Default namespace to monitor
+  namespaces_to_monitor:
+    - "default"
+    - "api-gateway"
+    - "order-service"
+    - "notification-service"
+    - "inventory-service"
+  watch_resources:
+    - "pods"
+    - "deployments"
+    - "replicasets"
+    - "events"
+    - "nodes"
+
+# Remediation Configuration
+remediation:
+  enabled: true
+  auto_remediate: false  # Require manual approval for all actions
+  dry_run: false  # When true, log actions but don't execute
+
+  # Approval settings
+  approval:
+    required: true
+    timeout: 300  # seconds to wait for approval
+    default_action: "deny"  # "approve" or "deny" if timeout
+    notify_channels:
+      - "slack"
+      - "pagerduty"
+
+  # Allowed remediation actions
+  allowed_actions:
+    - name: "restart_pod"
+      risk_level: "low"
+      requires_approval: false
+      cooldown: 300  # seconds
+    - name: "scale_deployment"
+      risk_level: "low"
+      requires_approval: false
+      cooldown: 600
+      constraints:
+        min_replicas: 1
+        max_replicas: 10
+    - name: "rollback_deployment"
+      risk_level: "medium"
+      requires_approval: true
+      cooldown: 1800
+    - name: "drain_node"
+      risk_level: "high"
+      requires_approval: true
+      cooldown: 3600
+    - name: "cordon_node"
+      risk_level: "medium"
+      requires_approval: true
+      cooldown: 1800
+    - name: "delete_pod"
+      risk_level: "low"
+      requires_approval: false
+      cooldown: 300
+    - name: "update_resource_limits"
+      risk_level: "medium"
+      requires_approval: true
+      cooldown: 1800
+
+  # Global cooldown settings
+  cooldown:
+    enabled: true
+    default: 600  # Default cooldown in seconds
+    per_resource: true  # Track cooldown per resource
+    per_action: true  # Track cooldown per action type
+
+  # Safety constraints
+  constraints:
+    max_concurrent_actions: 3
+    max_actions_per_hour: 20
+    protected_namespaces:
+      - "kube-system"
+      - "monitoring"
+      - "argocd"
+    protected_deployments:
+      - "coredns"
+      - "metrics-server"
+
+# Notification Configuration
+notifications:
+  enabled: true
+  default_severity: "warning"
+
+  slack:
+    enabled: true
+    webhook_url_env: "SLACK_WEBHOOK_URL"
+    channel: "#incidents"
+    username: "AI Incident Agent"
+    icon_emoji: ":robot_face:"
+    severity_channels:
+      critical: "#critical-incidents"
+      warning: "#incidents"
+      info: "#incident-notifications"
+
+  pagerduty:
+    enabled: true
+    routing_key_env: "PAGERDUTY_ROUTING_KEY"
+    service_name: "ai-incident-agent"
+    severity_mapping:
+      critical: "critical"
+      high: "error"
+      medium: "warning"
+      low: "info"
+
+  email:
+    enabled: false
+    smtp:
+      host: "smtp.example.com"
+      port: 587
+      use_tls: true
+      username_env: "SMTP_USERNAME"
+      password_env: "SMTP_PASSWORD"
+    from_address: "incidents@example.com"
+    to_addresses:
+      - "oncall@example.com"
+      - "platform-team@example.com"
+    severity_recipients:
+      critical:
+        - "oncall@example.com"
+        - "management@example.com"
+
+  webhooks:
+    enabled: false
+    endpoints:
+      - url: "https://example.com/webhook"
+        events:
+          - "incident.created"
+          - "incident.resolved"
+        headers:
+          Authorization: "Bearer ${WEBHOOK_TOKEN}"
+
+# Database Configuration
+database:
+  url_env: "DATABASE_URL"
+  pool_size: 10
+  max_overflow: 20
+  pool_timeout: 30
+  pool_recycle: 1800
+  echo: false  # Set to true for SQL logging
+
+  # Migration settings
+  migrations:
+    auto_run: true
+    directory: "alembic"
+
+# Redis Configuration (for caching and rate limiting)
+redis:
+  url_env: "REDIS_URL"
+  default_ttl: 300
+  connection_pool_size: 10
+  health_check_interval: 30
+
+# Logging Configuration
+logging:
+  level: "INFO"
+  format: "json"  # "json" or "console"
+  include_timestamp: true
+  include_trace_id: true
+
+  # Structured logging fields
+  fields:
+    service: "ai-incident-agent"
+    environment_env: "ENVIRONMENT"
+
+  # Log output destinations
+  outputs:
+    console:
+      enabled: true
+    file:
+      enabled: false
+      path: "/var/log/ai-incident-agent/agent.log"
+      max_size: "100MB"
+      max_backups: 5
+
+# Observability Configuration
+observability:
+  # Metrics configuration
+  metrics:
+    enabled: true
+    port: 8080
+    path: "/metrics"
+    include_default_metrics: true
+    custom_buckets:
+      request_duration: [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+      analysis_duration: [0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0]
+
+  # Tracing configuration (OpenTelemetry)
+  tracing:
+    enabled: true
+    exporter: "otlp"  # "otlp", "jaeger", or "zipkin"
+    endpoint_env: "OTEL_EXPORTER_OTLP_ENDPOINT"
+    service_name: "ai-incident-agent"
+    sample_rate: 0.1  # Sample 10% of traces in production
+
+  # Health check endpoints
+  health:
+    liveness_path: "/health/live"
+    readiness_path: "/health/ready"
+    startup_path: "/health/startup"
+
+# Server Configuration
+server:
+  host: "0.0.0.0"
+  port: 8000
+  workers: 4
+  timeout: 60
+  graceful_shutdown_timeout: 30
+  cors:
+    enabled: true
+    allow_origins:
+      - "*"
+    allow_methods:
+      - "GET"
+      - "POST"
+      - "PUT"
+      - "DELETE"
+    allow_headers:
+      - "*"
+
+# Incident Analysis Configuration
+analysis:
+  # Analysis triggers
+  triggers:
+    alert_severity:
+      - "critical"
+      - "warning"
+    event_types:
+      - "Warning"
+      - "Error"
+    pod_states:
+      - "CrashLoopBackOff"
+      - "OOMKilled"
+      - "ImagePullBackOff"
+
+  # Context gathering
+  context:
+    metrics_lookback: "30m"
+    logs_lookback: "15m"
+    events_lookback: "1h"
+    related_resources: true
+    include_previous_incidents: true
+
+  # Analysis caching
+  cache:
+    enabled: true
+    ttl: 60  # seconds
+    max_size: 1000  # maximum cached analyses

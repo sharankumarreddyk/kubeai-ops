@@ -1,0 +1,47 @@
+# Allow DNS Network Policy
+# Allows all pods to perform DNS lookups
+# This is a baseline policy required for service discovery
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  labels:
+    app.kubernetes.io/name: allow-dns
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: baseline
+  annotations:
+    description: "Allow DNS resolution for all pods in the namespace"
+    security.kubernetes.io/severity: "low"
+    policy.kubernetes.io/reason: "Required for Kubernetes service discovery"
+spec:
+  podSelector: {}  # Applies to all pods
+  policyTypes:
+    - Egress
+  egress:
+    # Allow DNS over UDP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow CoreDNS (alternative label)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: coredns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

@@ -1,0 +1,55 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: dev-overlay
+
+namespace: gitops-dev
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - configmaps/config-overrides.yaml
+
+patches:
+  - path: patches/deployment-patches.yaml
+  - path: patches/resource-patches.yaml
+  - path: patches/hpa-patches.yaml
+
+images:
+  - name: api-gateway
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/api-gateway
+    newTag: dev-latest
+  - name: order-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/order-service
+    newTag: dev-latest
+  - name: notification-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/notification-service
+    newTag: dev-latest
+  - name: user-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/user-service
+    newTag: dev-latest
+  - name: inventory-service
+    newName: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/gitops/inventory-service
+    newTag: dev-latest
+
+commonLabels:
+  environment: dev
+  managed-by: kustomize
+  team: platform
+
+commonAnnotations:
+  app.kubernetes.io/version: "dev"
+  app.kubernetes.io/managed-by: "kustomize"
+
+configMapGenerator:
+  - name: dev-env-config
+    behavior: create
+    literals:
+      - ENVIRONMENT=dev
+      - LOG_LEVEL=DEBUG
+      - AWS_REGION=us-east-1
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.observability:4317
+      - METRICS_ENABLED=true
+      - TRACING_ENABLED=true
+      - TRACING_SAMPLE_RATE=0.5

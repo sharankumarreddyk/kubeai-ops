@@ -1,0 +1,22 @@
+apiVersion: v2
+name: gitops-app
+description: A reusable Helm chart for deploying applications in the GitOps platform
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+
+maintainers:
+  - name: Platform Team
+    email: platform@example.com
+
+keywords:
+  - application
+  - microservice
+  - gitops
+
+home: https://github.com/example/gitops-platform
+sources:
+  - https://github.com/example/gitops-platform
+
+annotations:
+  category: Application

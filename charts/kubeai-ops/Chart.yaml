@@ -1,0 +1,62 @@
+apiVersion: v2
+name: kubeai-ops
+version: 0.1.0
+appVersion: "1.0.0"
+description: AI-powered Kubernetes incident response platform
+type: application
+home: https://github.com/example/kubeai-ops
+icon: https://raw.githubusercontent.com/example/kubeai-ops/main/docs/logo.png
+sources:
+  - https://github.com/example/kubeai-ops
+
+keywords:
+  - kubernetes
+  - aiops
+  - incident-response
+  - observability
+  - automation
+  - monitoring
+  - alerting
+
+maintainers:
+  - name: KubeAI-Ops Team
+    email: team@kubeai-ops.io
+    url: https://kubeai-ops.io
+
+annotations:
+  # ArtifactHub annotations
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/operator: "false"
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/signKey: |
+    fingerprint: XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+    url: https://kubeai-ops.io/gpg-key.asc
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://kubeai-ops.io/docs
+    - name: Support
+      url: https://github.com/example/kubeai-ops/issues
+    - name: Slack Community
+      url: https://kubeai-ops.slack.com
+  artifacthub.io/maintainers: |
+    - name: KubeAI-Ops Team
+      email: team@kubeai-ops.io
+  artifacthub.io/screenshots: |
+    - title: Dashboard Overview
+      url: https://kubeai-ops.io/screenshots/dashboard.png
+    - title: Incident Timeline
+      url: https://kubeai-ops.io/screenshots/incidents.png
+  artifacthub.io/changes: |
+    - kind: added
+      description: Initial release
+  artifacthub.io/containsSecurityUpdates: "false"
+  artifacthub.io/recommendations: |
+    - url: https://artifacthub.io/packages/helm/prometheus-community/prometheus
+    - url: https://artifacthub.io/packages/helm/bitnami/postgresql
+
+dependencies:
+  - name: postgresql
+    version: "12.x.x"
+    repository: "https://charts.bitnami.com/bitnami"
+    condition: postgresql.enabled

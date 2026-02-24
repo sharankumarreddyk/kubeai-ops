@@ -1,0 +1,396 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kubernetes-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: alert-rules
+    prometheus: main
+spec:
+  groups:
+    - name: kubernetes-deployment-alerts
+      rules:
+        # KubeDeploymentReplicasMismatch
+        - alert: KubeDeploymentReplicasMismatch
+          expr: |
+            (
+              kube_deployment_spec_replicas
+              !=
+              kube_deployment_status_replicas_available
+            )
+            and
+            (
+              changes(kube_deployment_status_replicas_updated[10m]) == 0
+            )
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: workload-health
+          annotations:
+            summary: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has replica mismatch"
+            description: |
+              Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has not matched the expected number of replicas for 15 minutes.
+              Expected: {{ with printf "kube_deployment_spec_replicas{namespace='%s',deployment='%s'}" $labels.namespace $labels.deployment | query }}{{ . | first | value }}{{ end }}
+              Available: {{ with printf "kube_deployment_status_replicas_available{namespace='%s',deployment='%s'}" $labels.namespace $labels.deployment | query }}{{ . | first | value }}{{ end }}
+              This may indicate scheduling issues, resource constraints, or failing pods.
+            runbook_url: "https://runbooks.example.com/deployment-replicas-mismatch"
+
+        # KubeStatefulSetReplicasMismatch
+        - alert: KubeStatefulSetReplicasMismatch
+          expr: |
+            (
+              kube_statefulset_status_replicas_ready
+              !=
+              kube_statefulset_status_replicas
+            )
+            and
+            (
+              changes(kube_statefulset_status_replicas_updated[10m]) == 0
+            )
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: workload-health
+          annotations:
+            summary: "StatefulSet {{ $labels.namespace }}/{{ $labels.statefulset }} has replica mismatch"
+            description: |
+              StatefulSet {{ $labels.namespace }}/{{ $labels.statefulset }} has not matched the expected number of replicas for 15 minutes.
+              This may indicate issues with PersistentVolumes, scheduling, or pod failures.
+            runbook_url: "https://runbooks.example.com/statefulset-replicas-mismatch"
+
+        - alert: KubeDeploymentGenerationMismatch
+          expr: |
+            kube_deployment_status_observed_generation
+            !=
+            kube_deployment_metadata_generation
+          for: 15m
+          labels:
+            severity: critical
+            team: platform
+            service: kubernetes
+            category: workload-health
+          annotations:
+            summary: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} generation mismatch"
+            description: |
+              Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has not been processed by the controller for 15 minutes.
+              This indicates a potential issue with the deployment controller.
+            runbook_url: "https://runbooks.example.com/deployment-generation-mismatch"
+
+    - name: kubernetes-scheduling-alerts
+      rules:
+        # KubePodNotScheduled
+        - alert: KubePodNotScheduled
+          expr: |
+            sum by (namespace, pod) (
+              max by (namespace, pod) (kube_pod_status_phase{phase="Pending"})
+              * on (namespace, pod) group_left() (sum by (namespace, pod) (kube_pod_status_scheduled{condition="false"}) > 0)
+            ) > 0
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: scheduling
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} cannot be scheduled"
+            description: |
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} has been in Pending state and unscheduled for 15 minutes.
+              This usually indicates insufficient cluster resources, node selectors/affinity that cannot be satisfied, or PVC issues.
+            runbook_url: "https://runbooks.example.com/pod-not-scheduled"
+
+        - alert: KubePodNotScheduledCritical
+          expr: |
+            sum by (namespace, pod) (
+              max by (namespace, pod) (kube_pod_status_phase{phase="Pending"})
+              * on (namespace, pod) group_left() (sum by (namespace, pod) (kube_pod_status_scheduled{condition="false"}) > 0)
+            ) > 0
+          for: 1h
+          labels:
+            severity: critical
+            team: platform
+            service: kubernetes
+            category: scheduling
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} cannot be scheduled for 1 hour"
+            description: |
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} has been in Pending state and unscheduled for 1 hour.
+              This requires immediate attention as the workload is not running.
+            runbook_url: "https://runbooks.example.com/pod-not-scheduled-critical"
+
+    - name: kubernetes-job-alerts
+      rules:
+        # KubeJobFailed
+        - alert: KubeJobFailed
+          expr: |
+            kube_job_status_failed > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: job-health
+          annotations:
+            summary: "Job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
+            description: |
+              Job {{ $labels.namespace }}/{{ $labels.job_name }} has failed.
+              Check job logs and events for failure reasons.
+            runbook_url: "https://runbooks.example.com/job-failed"
+
+        # KubeCronJobRunning (too long)
+        - alert: KubeCronJobRunningTooLong
+          expr: |
+            time() - kube_cronjob_next_schedule_time > 3600
+          for: 1h
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: job-health
+          annotations:
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} is overdue"
+            description: |
+              CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has not run in over an hour past its scheduled time.
+              This may indicate the job is stuck or the CronJob controller is having issues.
+            runbook_url: "https://runbooks.example.com/cronjob-overdue"
+
+        - alert: KubeCronJobSuspended
+          expr: |
+            kube_cronjob_spec_suspend == 1
+          for: 24h
+          labels:
+            severity: info
+            team: platform
+            service: kubernetes
+            category: job-health
+          annotations:
+            summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} is suspended"
+            description: |
+              CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has been suspended for more than 24 hours.
+              Verify if this is intentional.
+            runbook_url: "https://runbooks.example.com/cronjob-suspended"
+
+    - name: kubernetes-storage-alerts
+      rules:
+        # KubePersistentVolumeFillingUp
+        - alert: KubePersistentVolumeFillingUp
+          expr: |
+            (
+              kubelet_volume_stats_available_bytes
+              /
+              kubelet_volume_stats_capacity_bytes
+            ) < 0.15
+            and
+            predict_linear(kubelet_volume_stats_available_bytes[6h], 4 * 24 * 3600) < 0
+          for: 1h
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: storage
+          annotations:
+            summary: "PersistentVolume {{ $labels.persistentvolumeclaim }} is filling up"
+            description: |
+              PersistentVolume {{ $labels.persistentvolumeclaim }} in namespace {{ $labels.namespace }} is {{ printf "%.1f" ((1 - $value) * 100) }}% full.
+              Based on current usage trends, the volume is predicted to fill within 4 days.
+            runbook_url: "https://runbooks.example.com/pv-filling-up"
+
+        - alert: KubePersistentVolumeFillingUpCritical
+          expr: |
+            (
+              kubelet_volume_stats_available_bytes
+              /
+              kubelet_volume_stats_capacity_bytes
+            ) < 0.05
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+            service: kubernetes
+            category: storage
+          annotations:
+            summary: "PersistentVolume {{ $labels.persistentvolumeclaim }} is critically full"
+            description: |
+              PersistentVolume {{ $labels.persistentvolumeclaim }} in namespace {{ $labels.namespace }} is {{ printf "%.1f" ((1 - $value) * 100) }}% full.
+              Immediate action required to prevent data loss or service disruption.
+            runbook_url: "https://runbooks.example.com/pv-critically-full"
+
+        - alert: KubePersistentVolumeErrors
+          expr: |
+            kube_persistentvolume_status_phase{phase=~"Failed|Pending"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: storage
+          annotations:
+            summary: "PersistentVolume {{ $labels.persistentvolume }} has errors"
+            description: |
+              PersistentVolume {{ $labels.persistentvolume }} is in {{ $labels.phase }} state.
+              This may indicate storage backend issues or misconfiguration.
+            runbook_url: "https://runbooks.example.com/pv-errors"
+
+    - name: kubernetes-quota-alerts
+      rules:
+        # KubeQuotaExceeded
+        - alert: KubeQuotaAlmostFull
+          expr: |
+            (
+              kube_resourcequota{type="used"}
+              /
+              kube_resourcequota{type="hard"}
+            ) > 0.9
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: quota
+          annotations:
+            summary: "Resource quota {{ $labels.resourcequota }} almost full in {{ $labels.namespace }}"
+            description: |
+              Resource quota {{ $labels.resourcequota }} for {{ $labels.resource }} in namespace {{ $labels.namespace }} is {{ $value | printf "%.0f" }}% utilized.
+              Pods may fail to schedule if quota is exceeded.
+            runbook_url: "https://runbooks.example.com/quota-almost-full"
+
+        - alert: KubeQuotaExceeded
+          expr: |
+            kube_resourcequota{type="used"} > kube_resourcequota{type="hard"}
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+            service: kubernetes
+            category: quota
+          annotations:
+            summary: "Resource quota {{ $labels.resourcequota }} exceeded in {{ $labels.namespace }}"
+            description: |
+              Resource quota {{ $labels.resourcequota }} for {{ $labels.resource }} in namespace {{ $labels.namespace }} has been exceeded.
+              New pods requesting this resource will fail to schedule.
+            runbook_url: "https://runbooks.example.com/quota-exceeded"
+
+    - name: kubernetes-hpa-alerts
+      rules:
+        # KubeHPAMaxedOut
+        - alert: KubeHPAMaxedOut
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas
+            ==
+            kube_horizontalpodautoscaler_spec_max_replicas
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: autoscaling
+          annotations:
+            summary: "HPA {{ $labels.namespace }}/{{ $labels.horizontalpodautoscaler }} is maxed out"
+            description: |
+              HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} has reached maximum replicas ({{ $value }}).
+              The application may be under load beyond its scaling capacity. Consider increasing max replicas or optimizing the application.
+            runbook_url: "https://runbooks.example.com/hpa-maxed-out"
+
+        # KubeHPAScaleUpFailed
+        - alert: KubeHPAUnableToScale
+          expr: |
+            (
+              kube_horizontalpodautoscaler_status_desired_replicas
+              !=
+              kube_horizontalpodautoscaler_status_current_replicas
+            )
+            and
+            changes(kube_horizontalpodautoscaler_status_current_replicas[15m]) == 0
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: autoscaling
+          annotations:
+            summary: "HPA {{ $labels.namespace }}/{{ $labels.horizontalpodautoscaler }} unable to scale"
+            description: |
+              HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} has been unable to scale for 15 minutes.
+              Desired replicas: {{ with printf "kube_horizontalpodautoscaler_status_desired_replicas{namespace='%s',horizontalpodautoscaler='%s'}" $labels.namespace $labels.horizontalpodautoscaler | query }}{{ . | first | value }}{{ end }}
+              Current replicas: {{ $value }}
+              This may indicate resource constraints, PDB violations, or scheduling issues.
+            runbook_url: "https://runbooks.example.com/hpa-unable-to-scale"
+
+        - alert: KubeHPAScaleDownDisabled
+          expr: |
+            kube_horizontalpodautoscaler_spec_min_replicas == kube_horizontalpodautoscaler_spec_max_replicas
+          for: 1h
+          labels:
+            severity: info
+            team: platform
+            service: kubernetes
+            category: autoscaling
+          annotations:
+            summary: "HPA {{ $labels.namespace }}/{{ $labels.horizontalpodautoscaler }} has fixed replicas"
+            description: |
+              HPA {{ $labels.horizontalpodautoscaler }} in namespace {{ $labels.namespace }} has min replicas equal to max replicas.
+              This effectively disables autoscaling. Verify if this is intentional.
+            runbook_url: "https://runbooks.example.com/hpa-fixed-replicas"
+
+    - name: kubernetes-daemonset-alerts
+      rules:
+        - alert: KubeDaemonSetNotScheduled
+          expr: |
+            kube_daemonset_status_desired_number_scheduled
+            -
+            kube_daemonset_status_current_number_scheduled
+            > 0
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: workload-health
+          annotations:
+            summary: "DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} has unscheduled pods"
+            description: |
+              DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} has {{ $value }} pods that are not scheduled.
+              This may indicate node taints/tolerations issues or resource constraints.
+            runbook_url: "https://runbooks.example.com/daemonset-not-scheduled"
+
+        - alert: KubeDaemonSetMisScheduled
+          expr: |
+            kube_daemonset_status_number_misscheduled > 0
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: workload-health
+          annotations:
+            summary: "DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} has misscheduled pods"
+            description: |
+              DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} has {{ $value }} misscheduled pods running where they shouldn't be.
+              Check node selectors and affinity rules.
+            runbook_url: "https://runbooks.example.com/daemonset-misscheduled"
+
+        - alert: KubeDaemonSetRolloutStuck
+          expr: |
+            (
+              kube_daemonset_status_number_ready
+              /
+              kube_daemonset_status_desired_number_scheduled
+            ) < 1
+            and
+            changes(kube_daemonset_status_number_ready[15m]) == 0
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: workload-health
+          annotations:
+            summary: "DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} rollout stuck"
+            description: |
+              DaemonSet {{ $labels.namespace }}/{{ $labels.daemonset }} rollout appears stuck.
+              Only {{ $value | printf "%.0f" }}% of desired pods are ready.
+            runbook_url: "https://runbooks.example.com/daemonset-rollout-stuck"

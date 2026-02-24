@@ -1,0 +1,167 @@
+---
+# OpenTelemetry Collector ClusterIP Service
+# Exposes all receiver ports for internal cluster communication
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+    app.kubernetes.io/part-of: opentelemetry
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8888"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+  ports:
+    # OTLP gRPC receiver
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+      appProtocol: grpc
+
+    # OTLP HTTP receiver
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+      appProtocol: http
+
+    # Jaeger gRPC receiver
+    - name: jaeger-grpc
+      port: 14250
+      targetPort: 14250
+      protocol: TCP
+      appProtocol: grpc
+
+    # Jaeger Thrift HTTP receiver
+    - name: jaeger-http
+      port: 14268
+      targetPort: 14268
+      protocol: TCP
+      appProtocol: http
+
+    # Zipkin receiver
+    - name: zipkin
+      port: 9411
+      targetPort: 9411
+      protocol: TCP
+      appProtocol: http
+
+    # Prometheus metrics endpoint
+    - name: metrics
+      port: 8888
+      targetPort: 8888
+      protocol: TCP
+      appProtocol: http
+
+    # Health check endpoint
+    - name: health
+      port: 13133
+      targetPort: 13133
+      protocol: TCP
+      appProtocol: http
+
+    # zPages debugging endpoint
+    - name: zpages
+      port: 55679
+      targetPort: 55679
+      protocol: TCP
+      appProtocol: http
+
+---
+# Headless Service for StatefulSet deployments (if needed)
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector-headless
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+    app.kubernetes.io/part-of: opentelemetry
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+
+---
+# Service for UDP receivers (Jaeger Compact/Binary)
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector-udp
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+    app.kubernetes.io/part-of: opentelemetry
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+  ports:
+    # Jaeger Thrift Compact (UDP)
+    - name: jaeger-compact
+      port: 6831
+      targetPort: 6831
+      protocol: UDP
+
+    # Jaeger Thrift Binary (UDP)
+    - name: jaeger-binary
+      port: 6832
+      targetPort: 6832
+      protocol: UDP
+
+---
+# ServiceMonitor for Prometheus Operator (optional)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: otel-collector
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-collector
+    app.kubernetes.io/component: collector
+    app.kubernetes.io/part-of: opentelemetry
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+      app.kubernetes.io/component: collector
+  namespaceSelector:
+    matchNames:
+      - observability
+  endpoints:
+    - port: metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      path: /metrics
+      scheme: http
+      honorLabels: true
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+      metricRelabelings:
+        # Drop high-cardinality metrics if needed
+        - sourceLabels: [__name__]
+          regex: 'otelcol_processor_batch_batch_send_size_bucket'
+          action: drop

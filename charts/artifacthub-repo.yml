@@ -1,0 +1,76 @@
+# Artifact Hub Repository Metadata
+# https://artifacthub.io/docs/topics/repositories/
+#
+# This file provides repository metadata for ArtifactHub.
+# Place this file at the root of your Helm chart repository.
+
+repositoryID: kubeai-ops
+owners:
+  - name: KubeAI-Ops Team
+    email: team@kubeai-ops.io
+
+# Repository display settings
+name: KubeAI-Ops Charts
+displayName: KubeAI-Ops Helm Charts
+url: https://charts.kubeai-ops.io
+
+# Repository metadata
+description: |
+  Official Helm charts for KubeAI-Ops - an AI-powered Kubernetes
+  incident response platform that leverages large language models
+  to analyze, diagnose, and suggest remediation for Kubernetes incidents.
+
+# Links
+homeURL: https://kubeai-ops.io
+repositoryURL: https://github.com/example/kubeai-ops
+documentationURL: https://kubeai-ops.io/docs
+
+# Keywords for search
+keywords:
+  - kubernetes
+  - aiops
+  - incident-response
+  - observability
+  - automation
+  - monitoring
+  - alerting
+  - devops
+  - sre
+  - llm
+  - ai
+  - chatops
+
+# License
+license: Apache-2.0
+
+# Logo and branding
+logoURL: https://kubeai-ops.io/logo.png
+logoImageID: ""
+
+# Security
+securityReportURL: https://github.com/example/kubeai-ops/security/policy
+securityContactEmail: security@kubeai-ops.io
+
+# Verification
+verifiedPublisher: false
+officialRepo: true
+
+# Ignore patterns (charts not to index)
+ignore:
+  - name: "test-*"
+  - name: "*-dev"
+
+# Repository settings
+privateRepo: false
+
+# Scanning preferences
+scanImages: true
+disableSecurity: false
+
+# Chart signing
+sign:
+  enabled: false
+  # keyID: XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+
+# Update frequency hint for ArtifactHub crawler
+crawlerFrequency: "0 */6 * * *"  # Every 6 hours

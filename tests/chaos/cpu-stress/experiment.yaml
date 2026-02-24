@@ -1,0 +1,280 @@
+---
+# LitmusChaos CPU Stress Experiment
+# Target: api-gateway pods
+# Purpose: Validate HPA scaling and latency under CPU pressure
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: api-gateway-cpu-stress
+  namespace: api-gateway
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: cpu-stress
+    chaos.litmus.io/experiment: pod-cpu-hog
+spec:
+  # Application specification
+  appinfo:
+    appns: api-gateway
+    applabel: "app=api-gateway"
+    appkind: deployment
+
+  # Chaos service account
+  chaosServiceAccount: litmus-admin
+
+  # Monitoring enabled
+  monitoring: true
+
+  # Job cleanup policy
+  jobCleanUpPolicy: retain
+
+  # Annotation check
+  annotationCheck: "false"
+
+  # Engine state
+  engineState: active
+
+  # Experiment list
+  experiments:
+    - name: pod-cpu-hog
+      spec:
+        # Probe configuration for validation
+        probe:
+          # HPA scaling probe - verify HPA triggers
+          - name: "hpa-scaling-check"
+            type: "promProbe"
+            mode: "Continuous"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "kube_horizontalpodautoscaler_status_current_replicas{horizontalpodautoscaler='api-gateway-hpa'}"
+              comparator:
+                type: "float"
+                criteria: ">="
+                value: "2"
+            runProperties:
+              probeTimeout: 30s
+              interval: 30s
+              retry: 10
+              initialDelaySeconds: 60
+              stopOnFailure: false
+
+          # Latency probe - verify acceptable response times
+          - name: "latency-check"
+            type: "promProbe"
+            mode: "Continuous"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{service='api-gateway'}[1m])) by (le))"
+              comparator:
+                type: "float"
+                criteria: "<="
+                value: "0.5"  # 500ms threshold
+            runProperties:
+              probeTimeout: 10s
+              interval: 30s
+              retry: 3
+              initialDelaySeconds: 30
+              stopOnFailure: false
+
+          # Health endpoint probe
+          - name: "api-gateway-health"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://api-gateway.api-gateway.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 5
+              probePollingInterval: 5s
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+          # Error rate probe - verify no significant increase in errors
+          - name: "error-rate-check"
+            type: "promProbe"
+            mode: "Continuous"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "sum(rate(http_requests_total{service='api-gateway',status=~'5..'}[1m])) / sum(rate(http_requests_total{service='api-gateway'}[1m])) * 100"
+              comparator:
+                type: "float"
+                criteria: "<="
+                value: "5"  # Max 5% error rate
+            runProperties:
+              probeTimeout: 10s
+              interval: 30s
+              retry: 3
+              initialDelaySeconds: 60
+              stopOnFailure: false
+
+        # Component specification
+        components:
+          env:
+            # Target container
+            - name: TARGET_CONTAINER
+              value: "api-gateway"
+
+            # CPU cores to stress (absolute number)
+            - name: CPU_CORES
+              value: "2"
+
+            # CPU load percentage (0-100)
+            - name: CPU_LOAD
+              value: "90"
+
+            # Total chaos duration (5 minutes)
+            - name: TOTAL_CHAOS_DURATION
+              value: "300"
+
+            # Number of pods to target (percentage)
+            - name: PODS_AFFECTED_PERC
+              value: "100"
+
+            # Ramp time before chaos starts
+            - name: RAMP_TIME
+              value: "10"
+
+            # Sequence: parallel or serial
+            - name: SEQUENCE
+              value: "parallel"
+
+            # Container runtime (docker, containerd, cri-o)
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+
+            # Socket path
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"
+
+            # Target pods (optional - empty means use applabel)
+            - name: TARGET_PODS
+              value: ""
+
+            # Use stress-ng for more accurate CPU stress
+            - name: CHAOS_INJECT_COMMAND
+              value: "stress-ng"
+
+          # Resource requirements for chaos runner
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "100Mi"
+            limits:
+              cpu: "500m"
+              memory: "500Mi"
+
+          # Security context
+          securityContext:
+            runAsUser: 0  # Required for stress injection
+            privileged: true
+
+          # Status check timeout
+          statusCheckTimeouts:
+            delay: 2
+            timeout: 400
+
+          # Node selector
+          nodeSelector: {}
+
+          # Tolerations
+          tolerations: []
+
+---
+# RBAC for CPU stress experiment
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cpu-stress-sa
+  namespace: api-gateway
+  labels:
+    name: cpu-stress-sa
+    app.kubernetes.io/part-of: litmus
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cpu-stress-role
+  namespace: api-gateway
+  labels:
+    name: cpu-stress-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "deletecollection"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cpu-stress-role-binding
+  namespace: api-gateway
+  labels:
+    name: cpu-stress-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cpu-stress-role
+subjects:
+  - kind: ServiceAccount
+    name: cpu-stress-sa
+    namespace: api-gateway
+
+---
+# ClusterRole for node access (required for stress injection)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cpu-stress-cluster-role
+  labels:
+    name: cpu-stress-cluster-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cpu-stress-cluster-role-binding
+  labels:
+    name: cpu-stress-cluster-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cpu-stress-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: cpu-stress-sa
+    namespace: api-gateway

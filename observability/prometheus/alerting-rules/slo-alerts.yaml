@@ -1,0 +1,380 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: slo-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: alert-rules
+    prometheus: main
+spec:
+  groups:
+    - name: slo-error-budget-alerts
+      rules:
+        # Error Budget Burn Rate Alerts
+        # Based on Google SRE Workbook multiwindow, multi-burn-rate alerting
+        # https://sre.google/workbook/alerting-on-slos/
+
+        # Fast burn: 14.4x burn rate for 1h (critical)
+        # This will consume 2% of monthly error budget in 1 hour
+        - alert: ErrorBudgetFastBurn
+          expr: |
+            (
+              (
+                1 - (
+                  sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[1h]))
+                  /
+                  sum by (service, namespace) (rate(http_requests_total[1h]))
+                )
+              )
+              /
+              (1 - 0.999)
+            ) > 14.4
+            and
+            (
+              (
+                1 - (
+                  sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[5m]))
+                  /
+                  sum by (service, namespace) (rate(http_requests_total[5m]))
+                )
+              )
+              /
+              (1 - 0.999)
+            ) > 14.4
+          for: 2m
+          labels:
+            severity: critical
+            team: sre
+            category: slo
+            alert_type: error_budget_burn
+          annotations:
+            summary: "Error budget fast burn for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} is burning error budget at {{ $value | printf "%.1f" }}x the sustainable rate.
+              At this rate, the entire monthly error budget will be consumed in {{ printf "%.1f" (720 / $value) }} hours.
+              This is a critical burn rate that requires immediate attention.
+            runbook_url: "https://runbooks.example.com/error-budget-fast-burn"
+
+        # Slow burn: 3x burn rate for 6h (warning)
+        # This will consume 2% of monthly error budget in 6 hours
+        - alert: ErrorBudgetSlowBurn
+          expr: |
+            (
+              (
+                1 - (
+                  sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[6h]))
+                  /
+                  sum by (service, namespace) (rate(http_requests_total[6h]))
+                )
+              )
+              /
+              (1 - 0.999)
+            ) > 3
+            and
+            (
+              (
+                1 - (
+                  sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[30m]))
+                  /
+                  sum by (service, namespace) (rate(http_requests_total[30m]))
+                )
+              )
+              /
+              (1 - 0.999)
+            ) > 3
+          for: 15m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: error_budget_burn
+          annotations:
+            summary: "Error budget slow burn for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} is burning error budget at {{ $value | printf "%.1f" }}x the sustainable rate.
+              At this rate, the entire monthly error budget will be consumed in {{ printf "%.1f" (720 / $value) }} hours.
+              This is a sustained elevated error rate that should be investigated.
+            runbook_url: "https://runbooks.example.com/error-budget-slow-burn"
+
+        # Medium burn: 6x burn rate for 3h (warning)
+        - alert: ErrorBudgetMediumBurn
+          expr: |
+            (
+              (
+                1 - (
+                  sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[3h]))
+                  /
+                  sum by (service, namespace) (rate(http_requests_total[3h]))
+                )
+              )
+              /
+              (1 - 0.999)
+            ) > 6
+            and
+            (
+              (
+                1 - (
+                  sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[15m]))
+                  /
+                  sum by (service, namespace) (rate(http_requests_total[15m]))
+                )
+              )
+              /
+              (1 - 0.999)
+            ) > 6
+          for: 5m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: error_budget_burn
+          annotations:
+            summary: "Error budget medium burn for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} is burning error budget at {{ $value | printf "%.1f" }}x the sustainable rate.
+              At this rate, the entire monthly error budget will be consumed in {{ printf "%.1f" (720 / $value) }} hours.
+            runbook_url: "https://runbooks.example.com/error-budget-medium-burn"
+
+    - name: slo-availability-alerts
+      rules:
+        # AvailabilitySLOBreach: availability < 99.9%
+        - alert: AvailabilitySLOBreach
+          expr: |
+            (
+              sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[30d]))
+              /
+              sum by (service, namespace) (rate(http_requests_total[30d]))
+            ) * 100 < 99.9
+          for: 5m
+          labels:
+            severity: critical
+            team: sre
+            category: slo
+            alert_type: slo_breach
+          annotations:
+            summary: "Availability SLO breach for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has 30-day availability of {{ $value | printf "%.3f" }}%.
+              This is below the 99.9% SLO target. Error budget has been exhausted.
+            runbook_url: "https://runbooks.example.com/availability-slo-breach"
+
+        - alert: AvailabilitySLOAtRisk
+          expr: |
+            (
+              sum by (service, namespace) (rate(http_requests_total{status=~"2.."}[7d]))
+              /
+              sum by (service, namespace) (rate(http_requests_total[7d]))
+            ) * 100 < 99.95
+          for: 15m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: slo_at_risk
+          annotations:
+            summary: "Availability SLO at risk for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has 7-day availability of {{ $value | printf "%.3f" }}%.
+              At this rate, the monthly SLO of 99.9% may not be met.
+            runbook_url: "https://runbooks.example.com/availability-slo-at-risk"
+
+    - name: slo-latency-alerts
+      rules:
+        # LatencySLOBreach: p99 > target for SLO window
+        - alert: LatencySLOBreach
+          expr: |
+            histogram_quantile(0.99,
+              sum by (service, namespace, le) (rate(http_request_duration_seconds_bucket[30d]))
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: critical
+            team: sre
+            category: slo
+            alert_type: slo_breach
+          annotations:
+            summary: "Latency SLO breach for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has 30-day p99 latency of {{ $value | printf "%.3f" }} seconds.
+              This exceeds the 500ms SLO target.
+            runbook_url: "https://runbooks.example.com/latency-slo-breach"
+
+        - alert: LatencySLOAtRisk
+          expr: |
+            histogram_quantile(0.99,
+              sum by (service, namespace, le) (rate(http_request_duration_seconds_bucket[7d]))
+            ) > 0.4
+          for: 15m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: slo_at_risk
+          annotations:
+            summary: "Latency SLO at risk for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has 7-day p99 latency of {{ $value | printf "%.3f" }} seconds.
+              This is approaching the 500ms SLO target.
+            runbook_url: "https://runbooks.example.com/latency-slo-at-risk"
+
+        # Latency burn rate alerts (similar to error budget burn rate)
+        - alert: LatencyBudgetFastBurn
+          expr: |
+            (
+              histogram_quantile(0.99,
+                sum by (service, namespace, le) (rate(http_request_duration_seconds_bucket[1h]))
+              )
+              /
+              0.5
+            ) > 2
+            and
+            (
+              histogram_quantile(0.99,
+                sum by (service, namespace, le) (rate(http_request_duration_seconds_bucket[5m]))
+              )
+              /
+              0.5
+            ) > 2
+          for: 2m
+          labels:
+            severity: critical
+            team: sre
+            category: slo
+            alert_type: latency_budget_burn
+          annotations:
+            summary: "Latency budget fast burn for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} p99 latency is {{ $value | printf "%.1f" }}x the SLO target.
+              Latency is significantly elevated and requires immediate attention.
+            runbook_url: "https://runbooks.example.com/latency-budget-fast-burn"
+
+    - name: slo-error-budget-remaining
+      rules:
+        # Error budget remaining alerts
+        - alert: ErrorBudgetLow
+          expr: |
+            (
+              1 - (
+                (
+                  1 - (
+                    sum by (service, namespace) (increase(http_requests_total{status=~"2.."}[30d]))
+                    /
+                    sum by (service, namespace) (increase(http_requests_total[30d]))
+                  )
+                )
+                /
+                (1 - 0.999)
+              )
+            ) * 100 < 25
+          for: 5m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: error_budget_remaining
+          annotations:
+            summary: "Error budget low for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has only {{ $value | printf "%.1f" }}% of monthly error budget remaining.
+              Consider reducing change velocity or prioritizing reliability work.
+            runbook_url: "https://runbooks.example.com/error-budget-low"
+
+        - alert: ErrorBudgetCriticallyLow
+          expr: |
+            (
+              1 - (
+                (
+                  1 - (
+                    sum by (service, namespace) (increase(http_requests_total{status=~"2.."}[30d]))
+                    /
+                    sum by (service, namespace) (increase(http_requests_total[30d]))
+                  )
+                )
+                /
+                (1 - 0.999)
+              )
+            ) * 100 < 10
+          for: 5m
+          labels:
+            severity: critical
+            team: sre
+            category: slo
+            alert_type: error_budget_remaining
+          annotations:
+            summary: "Error budget critically low for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has only {{ $value | printf "%.1f" }}% of monthly error budget remaining.
+              Consider freezing deployments and focusing on reliability improvements.
+            runbook_url: "https://runbooks.example.com/error-budget-critically-low"
+
+        - alert: ErrorBudgetExhausted
+          expr: |
+            (
+              1 - (
+                (
+                  1 - (
+                    sum by (service, namespace) (increase(http_requests_total{status=~"2.."}[30d]))
+                    /
+                    sum by (service, namespace) (increase(http_requests_total[30d]))
+                  )
+                )
+                /
+                (1 - 0.999)
+              )
+            ) * 100 < 0
+          for: 5m
+          labels:
+            severity: critical
+            team: sre
+            category: slo
+            alert_type: error_budget_remaining
+          annotations:
+            summary: "Error budget exhausted for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has exhausted its monthly error budget.
+              The SLO has been breached. Freeze all non-critical deployments and prioritize incident response.
+            runbook_url: "https://runbooks.example.com/error-budget-exhausted"
+
+    - name: slo-throughput-alerts
+      rules:
+        # Traffic/throughput SLO alerts
+        - alert: TrafficDrop
+          expr: |
+            (
+              sum by (service, namespace) (rate(http_requests_total[5m]))
+              /
+              sum by (service, namespace) (rate(http_requests_total[1h] offset 5m))
+            ) < 0.5
+          for: 5m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: traffic_anomaly
+          annotations:
+            summary: "Significant traffic drop for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has seen a {{ printf "%.0f" (100 - ($value * 100)) }}% drop in traffic compared to the previous hour.
+              This may indicate upstream issues or routing problems.
+            runbook_url: "https://runbooks.example.com/traffic-drop"
+
+        - alert: TrafficSpike
+          expr: |
+            (
+              sum by (service, namespace) (rate(http_requests_total[5m]))
+              /
+              sum by (service, namespace) (rate(http_requests_total[1h] offset 5m))
+            ) > 3
+          for: 5m
+          labels:
+            severity: warning
+            team: sre
+            category: slo
+            alert_type: traffic_anomaly
+          annotations:
+            summary: "Traffic spike for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has seen a {{ printf "%.0f" (($value - 1) * 100) }}% increase in traffic compared to the previous hour.
+              Verify this is expected and that the service can handle the load.
+            runbook_url: "https://runbooks.example.com/traffic-spike"

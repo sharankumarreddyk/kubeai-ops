@@ -1,0 +1,57 @@
+# LocalStack Docker Compose configuration
+# Provides AWS service emulation for local development
+version: "3.8"
+
+services:
+  localstack:
+    container_name: localstack-main
+    image: localstack/localstack:latest
+    ports:
+      - "4566:4566"           # LocalStack Gateway
+      - "4510-4559:4510-4559" # External services port range
+    environment:
+      # Services to enable
+      - SERVICES=s3,secretsmanager,sqs,sns,ses,iam
+      # Debug mode for verbose logging
+      - DEBUG=${DEBUG:-0}
+      # Data directory for persistence
+      - DATA_DIR=/var/lib/localstack/data
+      # Lambda executor (docker mode requires docker socket)
+      - LAMBDA_EXECUTOR=local
+      # Default region
+      - DEFAULT_REGION=us-east-1
+      # Edge port
+      - EDGE_PORT=4566
+      # Hostname for external access
+      - LOCALSTACK_HOST=localhost
+      # Enable persistence
+      - PERSISTENCE=1
+      # Docker host for lambda execution
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    volumes:
+      # Persist LocalStack data
+      - localstack-data:/var/lib/localstack
+      # Docker socket for lambda execution
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+volumes:
+  localstack-data:
+    driver: local
+    name: gitops-localstack-data
+
+networks:
+  gitops-local:
+    name: gitops-local
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

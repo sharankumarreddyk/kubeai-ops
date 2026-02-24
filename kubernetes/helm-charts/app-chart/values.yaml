@@ -1,0 +1,357 @@
+# Default values for gitops-app.
+# This is a YAML-formatted file.
+
+# -- Number of replicas
+replicaCount: 1
+
+# -- Image configuration
+image:
+  repository: nginx
+  pullPolicy: IfNotPresent
+  # -- Overrides the image tag whose default is the chart appVersion
+  tag: ""
+
+# -- Image pull secrets
+imagePullSecrets: []
+
+# -- Override the name of the chart
+nameOverride: ""
+
+# -- Override the fullname of the chart
+fullnameOverride: ""
+
+# -- Service account configuration
+serviceAccount:
+  # -- Specifies whether a service account should be created
+  create: true
+  # -- Annotations to add to the service account (e.g., for IRSA)
+  annotations: {}
+  # eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/ROLE_NAME
+  # -- The name of the service account to use
+  name: ""
+
+# -- Pod annotations
+podAnnotations: {}
+
+# -- Pod labels
+podLabels: {}
+
+# -- Pod security context
+podSecurityContext:
+  fsGroup: 1000
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container security context
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 1000
+  capabilities:
+    drop:
+      - ALL
+
+# -- Service configuration
+service:
+  # -- Service type
+  type: ClusterIP
+  # -- Service port
+  port: 80
+  # -- Container target port
+  targetPort: 8080
+  # -- Node port (only used when type is NodePort)
+  nodePort: ""
+  # -- Service annotations
+  annotations: {}
+  # -- Additional ports
+  additionalPorts: []
+  # - name: metrics
+  #   port: 9090
+  #   targetPort: 9090
+
+# -- Ingress configuration
+ingress:
+  # -- Enable ingress
+  enabled: false
+  # -- Ingress class name
+  className: nginx
+  # -- Ingress annotations
+  annotations: {}
+    # kubernetes.io/ingress.class: nginx
+    # nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # alb.ingress.kubernetes.io/scheme: internet-facing
+    # alb.ingress.kubernetes.io/target-type: ip
+  # -- Ingress hosts configuration
+  hosts:
+    - host: chart-example.local
+      paths:
+        - path: /
+          pathType: Prefix
+  # -- TLS configuration
+  tls: []
+  #  - secretName: chart-example-tls
+  #    hosts:
+  #      - chart-example.local
+
+# -- Resource limits and requests
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+# -- Liveness probe configuration
+livenessProbe:
+  enabled: true
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+  successThreshold: 1
+
+# -- Readiness probe configuration
+readinessProbe:
+  enabled: true
+  httpGet:
+    path: /ready
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+  successThreshold: 1
+
+# -- Startup probe configuration
+startupProbe:
+  enabled: false
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 30
+  successThreshold: 1
+
+# -- Horizontal Pod Autoscaler configuration
+autoscaling:
+  # -- Enable HPA
+  enabled: false
+  # -- Minimum replicas
+  minReplicas: 2
+  # -- Maximum replicas
+  maxReplicas: 10
+  # -- Target CPU utilization percentage
+  targetCPUUtilizationPercentage: 80
+  # -- Target memory utilization percentage
+  targetMemoryUtilizationPercentage: ""
+  # -- Custom metrics
+  customMetrics: []
+  # - type: Pods
+  #   pods:
+  #     metric:
+  #       name: requests_per_second
+  #     target:
+  #       type: AverageValue
+  #       averageValue: 1000
+  # -- HPA behavior configuration
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+        - type: Pods
+          value: 4
+          periodSeconds: 15
+      selectPolicy: Max
+
+# -- Pod Disruption Budget configuration
+pdb:
+  # -- Enable PDB
+  enabled: false
+  # -- Minimum available pods (can be number or percentage)
+  minAvailable: ""
+  # -- Maximum unavailable pods (can be number or percentage)
+  maxUnavailable: 1
+
+# -- Node selector
+nodeSelector: {}
+
+# -- Tolerations
+tolerations: []
+
+# -- Affinity rules
+affinity: {}
+
+# -- Topology spread constraints
+topologySpreadConstraints: []
+# - maxSkew: 1
+#   topologyKey: topology.kubernetes.io/zone
+#   whenUnsatisfiable: DoNotSchedule
+#   labelSelector:
+#     matchLabels:
+#       app.kubernetes.io/name: gitops-app
+
+# -- ConfigMap configuration
+configMap:
+  # -- Enable ConfigMap creation
+  enabled: false
+  # -- ConfigMap data
+  data: {}
+  #   APP_ENV: production
+  #   LOG_LEVEL: info
+
+# -- Secret configuration
+secret:
+  # -- Enable Secret creation
+  enabled: false
+  # -- Secret type
+  type: Opaque
+  # -- Secret data (will be base64 encoded)
+  data: {}
+  #   DB_PASSWORD: supersecret
+  # -- Secret string data (plain text, will be encoded by k8s)
+  stringData: {}
+
+# -- Environment variables
+env: []
+# - name: MY_ENV_VAR
+#   value: "my-value"
+
+# -- Environment variables from ConfigMap or Secret
+envFrom: []
+# - configMapRef:
+#     name: my-configmap
+# - secretRef:
+#     name: my-secret
+
+# -- Extra environment variables from field references
+envFromFieldRef: []
+# - name: POD_NAME
+#   fieldPath: metadata.name
+# - name: POD_IP
+#   fieldPath: status.podIP
+
+# -- Volume mounts
+volumeMounts: []
+# - name: data
+#   mountPath: /data
+# - name: config
+#   mountPath: /etc/config
+#   readOnly: true
+
+# -- Volumes
+volumes: []
+# - name: data
+#   persistentVolumeClaim:
+#     claimName: my-pvc
+# - name: config
+#   configMap:
+#     name: my-config
+
+# -- Init containers
+initContainers: []
+# - name: init-db
+#   image: busybox:1.36
+#   command: ['sh', '-c', 'until nslookup db; do echo waiting for db; sleep 2; done']
+
+# -- Sidecar containers
+sidecarContainers: []
+# - name: sidecar
+#   image: busybox:1.36
+#   command: ['sh', '-c', 'while true; do echo sidecar; sleep 3600; done']
+
+# -- Network policy configuration
+networkPolicy:
+  # -- Enable network policy
+  enabled: false
+  # -- Pod selector labels (defaults to app selector labels)
+  podSelector: {}
+  # -- Ingress rules
+  ingress: []
+  # - from:
+  #     - namespaceSelector:
+  #         matchLabels:
+  #           name: ingress-nginx
+  #     - podSelector:
+  #         matchLabels:
+  #           app: frontend
+  #   ports:
+  #     - protocol: TCP
+  #       port: 8080
+  # -- Egress rules
+  egress: []
+  # - to:
+  #     - namespaceSelector: {}
+  #   ports:
+  #     - protocol: TCP
+  #       port: 443
+
+# -- Extra labels to add to all resources
+extraLabels: {}
+
+# -- Extra annotations to add to all resources
+extraAnnotations: {}
+
+# -- Lifecycle hooks
+lifecycle: {}
+# preStop:
+#   exec:
+#     command: ["/bin/sh", "-c", "sleep 10"]
+
+# -- Termination grace period
+terminationGracePeriodSeconds: 30
+
+# -- DNS policy
+dnsPolicy: ClusterFirst
+
+# -- DNS config
+dnsConfig: {}
+
+# -- Priority class name
+priorityClassName: ""
+
+# -- Deployment strategy
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 25%
+    maxUnavailable: 25%
+
+# -- Revision history limit
+revisionHistoryLimit: 10
+
+# -- Container command override
+command: []
+
+# -- Container args override
+args: []
+
+# -- Container ports
+containerPorts:
+  - name: http
+    containerPort: 8080
+    protocol: TCP
+
+# -- Additional container ports
+additionalContainerPorts: []
+# - name: metrics
+#   containerPort: 9090
+#   protocol: TCP

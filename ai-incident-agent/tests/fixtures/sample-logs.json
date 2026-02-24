@@ -1,0 +1,79 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "streams",
+    "result": [
+      {
+        "stream": {
+          "namespace": "production",
+          "pod": "api-gateway-7d8f9c5b6-abc12",
+          "container": "api-gateway",
+          "app": "api-gateway",
+          "stream": "stderr"
+        },
+        "values": [
+          [
+            "1705318200000000000",
+            "{\"level\":\"error\",\"timestamp\":\"2024-01-15T10:30:00.000Z\",\"message\":\"Connection pool exhausted\",\"service\":\"api-gateway\",\"trace_id\":\"abc123\",\"span_id\":\"def456\",\"details\":{\"pool_size\":100,\"active_connections\":100,\"waiting_requests\":50}}"
+          ],
+          [
+            "1705318140000000000",
+            "{\"level\":\"error\",\"timestamp\":\"2024-01-15T10:29:00.000Z\",\"message\":\"Database query timeout\",\"service\":\"api-gateway\",\"trace_id\":\"ghi789\",\"span_id\":\"jkl012\",\"details\":{\"query\":\"SELECT * FROM orders\",\"timeout_ms\":30000,\"actual_ms\":35000}}"
+          ],
+          [
+            "1705318080000000000",
+            "{\"level\":\"warn\",\"timestamp\":\"2024-01-15T10:28:00.000Z\",\"message\":\"High latency detected\",\"service\":\"api-gateway\",\"trace_id\":\"mno345\",\"span_id\":\"pqr678\",\"details\":{\"endpoint\":\"/api/v1/orders\",\"latency_ms\":2500,\"threshold_ms\":1000}}"
+          ],
+          [
+            "1705318020000000000",
+            "{\"level\":\"error\",\"timestamp\":\"2024-01-15T10:27:00.000Z\",\"message\":\"Request timeout\",\"service\":\"api-gateway\",\"trace_id\":\"stu901\",\"span_id\":\"vwx234\",\"details\":{\"endpoint\":\"/api/v1/products\",\"timeout_ms\":10000}}"
+          ],
+          [
+            "1705317960000000000",
+            "{\"level\":\"warn\",\"timestamp\":\"2024-01-15T10:26:00.000Z\",\"message\":\"Memory pressure detected\",\"service\":\"api-gateway\",\"trace_id\":\"yza567\",\"span_id\":\"bcd890\",\"details\":{\"heap_used_mb\":450,\"heap_total_mb\":512,\"gc_pause_ms\":150}}"
+          ],
+          [
+            "1705317900000000000",
+            "{\"level\":\"error\",\"timestamp\":\"2024-01-15T10:25:00.000Z\",\"message\":\"Failed to connect to upstream service\",\"service\":\"api-gateway\",\"trace_id\":\"efg123\",\"span_id\":\"hij456\",\"details\":{\"upstream\":\"order-service\",\"error\":\"connection refused\",\"retry_count\":3}}"
+          ],
+          [
+            "1705317840000000000",
+            "{\"level\":\"info\",\"timestamp\":\"2024-01-15T10:24:00.000Z\",\"message\":\"Health check passed\",\"service\":\"api-gateway\",\"details\":{\"status\":\"healthy\",\"checks\":[\"database\",\"redis\",\"upstream\"]}}"
+          ],
+          [
+            "1705317780000000000",
+            "{\"level\":\"error\",\"timestamp\":\"2024-01-15T10:23:00.000Z\",\"message\":\"Circuit breaker tripped\",\"service\":\"api-gateway\",\"trace_id\":\"klm789\",\"span_id\":\"nop012\",\"details\":{\"circuit\":\"order-service\",\"failure_rate\":0.65,\"threshold\":0.5}}"
+          ]
+        ]
+      },
+      {
+        "stream": {
+          "namespace": "production",
+          "pod": "order-service-5c4d3b2a1-xyz98",
+          "container": "order-service",
+          "app": "order-service",
+          "stream": "stderr"
+        },
+        "values": [
+          [
+            "1705318200000000000",
+            "{\"level\":\"error\",\"timestamp\":\"2024-01-15T10:30:00.000Z\",\"message\":\"Database connection lost\",\"service\":\"order-service\",\"trace_id\":\"qrs345\",\"details\":{\"database\":\"orders-primary\",\"error\":\"connection reset by peer\"}}"
+          ],
+          [
+            "1705318140000000000",
+            "{\"level\":\"warn\",\"timestamp\":\"2024-01-15T10:29:00.000Z\",\"message\":\"Slow query detected\",\"service\":\"order-service\",\"trace_id\":\"tuv678\",\"details\":{\"query\":\"SELECT * FROM orders WHERE status = 'pending'\",\"duration_ms\":5000}}"
+          ]
+        ]
+      }
+    ],
+    "stats": {
+      "summary": {
+        "bytesProcessedPerSecond": 1250000,
+        "linesProcessedPerSecond": 5000,
+        "totalBytesProcessed": 125000,
+        "totalLinesProcessed": 500,
+        "execTime": 0.1
+      }
+    }
+  }
+}

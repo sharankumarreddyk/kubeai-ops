@@ -1,0 +1,266 @@
+# Developer Access Configuration for GitOps Platform
+# RoleBindings for development team with namespace-specific permissions
+---
+# Development Team RoleBinding - Development Namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dev-team-access
+  namespace: development
+  labels:
+    app.kubernetes.io/name: dev-team-access
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    environment: development
+  annotations:
+    description: "Full developer access for dev team in development namespace"
+    team: "development"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: developer
+subjects:
+  # Development team group
+  - kind: Group
+    name: dev-team
+    apiGroup: rbac.authorization.k8s.io
+  # Individual developers (example)
+  - kind: User
+    name: developer1@gitops-platform.io
+    apiGroup: rbac.authorization.k8s.io
+  - kind: User
+    name: developer2@gitops-platform.io
+    apiGroup: rbac.authorization.k8s.io
+---
+# Development Team RoleBinding - Staging Namespace (Limited)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dev-team-staging-access
+  namespace: staging
+  labels:
+    app.kubernetes.io/name: dev-team-staging-access
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    environment: staging
+  annotations:
+    description: "Limited developer access in staging namespace"
+    team: "development"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: readonly
+subjects:
+  - kind: Group
+    name: dev-team
+    apiGroup: rbac.authorization.k8s.io
+---
+# Pod Debug Role - For exec, logs, port-forward
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-debugger
+  namespace: development
+  labels:
+    app.kubernetes.io/name: pod-debugger
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Permissions for debugging pods - exec, logs, port-forward"
+rules:
+  # Pod exec access
+  - apiGroups: [""]
+    resources:
+      - pods/exec
+    verbs: ["create", "get"]
+  # Pod attach access
+  - apiGroups: [""]
+    resources:
+      - pods/attach
+    verbs: ["create", "get"]
+  # Pod logs access
+  - apiGroups: [""]
+    resources:
+      - pods/log
+    verbs: ["get", "list", "watch"]
+  # Port forwarding
+  - apiGroups: [""]
+    resources:
+      - pods/portforward
+    verbs: ["create", "get"]
+  # Pod status
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/status
+    verbs: ["get", "list", "watch"]
+  # Events for debugging
+  - apiGroups: [""]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
+---
+# Pod Debug RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pod-debugger-binding
+  namespace: development
+  labels:
+    app.kubernetes.io/name: pod-debugger-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds pod-debugger role to dev team"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pod-debugger
+subjects:
+  - kind: Group
+    name: dev-team
+    apiGroup: rbac.authorization.k8s.io
+---
+# QA Team RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: qa-team-access
+  namespace: staging
+  labels:
+    app.kubernetes.io/name: qa-team-access
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    environment: staging
+  annotations:
+    description: "QA team access in staging namespace"
+    team: "qa"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: developer
+subjects:
+  - kind: Group
+    name: qa-team
+    apiGroup: rbac.authorization.k8s.io
+---
+# Senior Developer Role - Extended permissions
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: senior-developer
+  namespace: development
+  labels:
+    app.kubernetes.io/name: senior-developer
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Extended permissions for senior developers"
+rules:
+  # All developer permissions plus secret management
+  - apiGroups: [""]
+    resources:
+      - secrets
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # NetworkPolicy management
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - networkpolicies
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # Role management within namespace
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources:
+      - roles
+      - rolebindings
+    verbs: ["get", "list", "watch"]
+---
+# Senior Developer RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: senior-developer-binding
+  namespace: development
+  labels:
+    app.kubernetes.io/name: senior-developer-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds senior-developer role to tech leads"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: senior-developer
+subjects:
+  - kind: Group
+    name: tech-leads
+    apiGroup: rbac.authorization.k8s.io
+---
+# On-Call Developer Role - Emergency access
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: oncall-responder
+  namespace: production
+  labels:
+    app.kubernetes.io/name: oncall-responder
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    environment: production
+  annotations:
+    description: "Limited production access for on-call responders"
+rules:
+  # View pods and logs
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - pods/status
+    verbs: ["get", "list", "watch"]
+  # View deployments
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - deployments/status
+    verbs: ["get", "list", "watch"]
+  # Scale deployments (for emergency scaling)
+  - apiGroups: ["apps"]
+    resources:
+      - deployments/scale
+    verbs: ["get", "update", "patch"]
+  # Delete pods (for restart)
+  - apiGroups: [""]
+    resources:
+      - pods
+    verbs: ["delete"]
+  # View events
+  - apiGroups: [""]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
+  # Port-forward for debugging
+  - apiGroups: [""]
+    resources:
+      - pods/portforward
+    verbs: ["create", "get"]
+---
+# On-Call Responder RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oncall-responder-binding
+  namespace: production
+  labels:
+    app.kubernetes.io/name: oncall-responder-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    environment: production
+  annotations:
+    description: "Binds oncall-responder role to on-call team"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: oncall-responder
+subjects:
+  - kind: Group
+    name: oncall-team
+    apiGroup: rbac.authorization.k8s.io

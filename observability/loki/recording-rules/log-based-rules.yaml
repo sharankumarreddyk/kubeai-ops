@@ -1,0 +1,297 @@
+# Loki Recording Rules - Log-Based Metrics
+# These rules create metrics from log queries using LogQL
+# Documentation: https://grafana.com/docs/loki/latest/rules/
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-recording-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/component: ruler
+    loki.grafana.com/rules: "true"
+data:
+  log-based-rules.yaml: |
+    groups:
+      # Error count metrics by service
+      - name: error_count_metrics
+        interval: 1m
+        rules:
+          # Total error count by service per minute
+          - record: log:errors:count1m
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} |= "error" [1m])
+              )
+            labels:
+              severity: "error"
+
+          # Error rate by service (errors per second)
+          - record: log:errors:rate5m
+            expr: |
+              sum by (namespace, app, service) (
+                rate({job="kubernetes-pods"} | level="error" [5m])
+              )
+
+          # Error count by error type/class
+          - record: log:errors:by_type:count1m
+            expr: |
+              sum by (namespace, app, error_type) (
+                count_over_time({job="kubernetes-pods"} | json | level="error" | error_type!="" [1m])
+              )
+
+          # Critical/Fatal errors
+          - record: log:fatal:count1m
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} | level=~"fatal|panic|critical" [1m])
+              )
+            labels:
+              severity: "critical"
+
+      # Warning count metrics by service
+      - name: warning_count_metrics
+        interval: 1m
+        rules:
+          # Warning count by service per minute
+          - record: log:warnings:count1m
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} | level="warn" [1m])
+              )
+            labels:
+              severity: "warning"
+
+          # Warning rate (per second over 5m)
+          - record: log:warnings:rate5m
+            expr: |
+              sum by (namespace, app, service) (
+                rate({job="kubernetes-pods"} | level="warn" [5m])
+              )
+
+      # Log volume metrics by namespace
+      - name: log_volume_metrics
+        interval: 1m
+        rules:
+          # Log volume by namespace (bytes per minute)
+          - record: log:volume:bytes1m
+            expr: |
+              sum by (namespace) (
+                bytes_over_time({job="kubernetes-pods"} [1m])
+              )
+
+          # Log lines by namespace per minute
+          - record: log:volume:lines1m
+            expr: |
+              sum by (namespace) (
+                count_over_time({job="kubernetes-pods"} [1m])
+              )
+
+          # Log volume by service (bytes per minute)
+          - record: log:volume:by_service:bytes1m
+            expr: |
+              sum by (namespace, app) (
+                bytes_over_time({job="kubernetes-pods"} [1m])
+              )
+
+          # Log lines rate by namespace
+          - record: log:volume:lines_rate5m
+            expr: |
+              sum by (namespace) (
+                rate({job="kubernetes-pods"} [5m])
+              )
+
+          # Top log producers by pod
+          - record: log:volume:by_pod:bytes1m
+            expr: |
+              topk(20,
+                sum by (namespace, pod) (
+                  bytes_over_time({job="kubernetes-pods"} [1m])
+                )
+              )
+
+      # Slow query detection metrics
+      - name: slow_query_metrics
+        interval: 1m
+        rules:
+          # Slow database queries (> 1s)
+          - record: log:slow_queries:db:count1m
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)slow.*(query|sql)" or duration > 1000 [1m])
+              )
+
+          # Slow HTTP requests (> 5s)
+          - record: log:slow_queries:http:count1m
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} | json | duration > 5000 [1m])
+              )
+
+          # Slow queries by operation type
+          - record: log:slow_queries:by_operation:count1m
+            expr: |
+              sum by (namespace, app, method, path) (
+                count_over_time({job="kubernetes-pods"} | json | duration > 1000 | method!="" [1m])
+              )
+
+          # P99 latency from logs (approximation)
+          - record: log:latency:p99_1m
+            expr: |
+              quantile_over_time(0.99,
+                {job="kubernetes-pods"} | json | unwrap duration [1m]
+              ) by (namespace, app)
+
+      # HTTP request metrics from logs
+      - name: http_request_metrics
+        interval: 1m
+        rules:
+          # HTTP request count by status code
+          - record: log:http:requests:by_status:count1m
+            expr: |
+              sum by (namespace, app, status_code) (
+                count_over_time({job="kubernetes-pods"} | json | status_code!="" [1m])
+              )
+
+          # HTTP 4xx errors
+          - record: log:http:4xx:count1m
+            expr: |
+              sum by (namespace, app, path) (
+                count_over_time({job="kubernetes-pods"} | json | status_code >= 400, status_code < 500 [1m])
+              )
+
+          # HTTP 5xx errors
+          - record: log:http:5xx:count1m
+            expr: |
+              sum by (namespace, app, path) (
+                count_over_time({job="kubernetes-pods"} | json | status_code >= 500 [1m])
+              )
+
+          # HTTP error rate
+          - record: log:http:error_rate:5m
+            expr: |
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} | json | status_code >= 400 [5m])
+              )
+              /
+              sum by (namespace, app) (
+                rate({job="kubernetes-pods"} | json | status_code!="" [5m])
+              )
+
+      # Authentication and security metrics
+      - name: security_metrics
+        interval: 1m
+        rules:
+          # Failed authentication attempts
+          - record: log:auth:failures:count1m
+            expr: |
+              sum by (namespace, app, user_id) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(authentication|login|auth).*(failed|failure|invalid|denied)" [1m])
+              )
+
+          # Successful logins
+          - record: log:auth:success:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(authentication|login|auth).*(success|successful)" [1m])
+              )
+
+          # Access denied events
+          - record: log:security:access_denied:count1m
+            expr: |
+              sum by (namespace, app, path) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)access.*(denied|forbidden)|403|unauthorized" [1m])
+              )
+
+      # Database connection metrics
+      - name: database_metrics
+        interval: 1m
+        rules:
+          # Database connection errors
+          - record: log:db:connection_errors:count1m
+            expr: |
+              sum by (namespace, app, service) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(database|db|mysql|postgres|mongodb|redis).*(connection|connect).*(error|failed|refused|timeout)" [1m])
+              )
+
+          # Database pool exhaustion
+          - record: log:db:pool_exhausted:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(connection.?pool|pool).*(exhaust|empty|timeout|max)" [1m])
+              )
+
+          # Database query errors
+          - record: log:db:query_errors:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(query|sql).*(error|failed|exception)" [1m])
+              )
+
+      # Memory and resource metrics from logs
+      - name: resource_metrics
+        interval: 1m
+        rules:
+          # Out of memory events
+          - record: log:oom:count1m
+            expr: |
+              sum by (namespace, app, pod) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(out.?of.?memory|oom|memory.?limit|heap.?space|java.lang.OutOfMemoryError)" [1m])
+              )
+
+          # GC pause events (JVM)
+          - record: log:gc:long_pause:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(gc|garbage.?collection).*(pause|stop)" | duration > 100 [1m])
+              )
+
+      # Tracing correlation metrics
+      - name: tracing_metrics
+        interval: 1m
+        rules:
+          # Logs with trace IDs (for correlation stats)
+          - record: log:trace:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} | json | trace_id!="" [1m])
+              )
+
+          # Trace ID coverage percentage
+          - record: log:trace:coverage_pct
+            expr: |
+              (
+                sum by (namespace, app) (
+                  count_over_time({job="kubernetes-pods"} | json | trace_id!="" [5m])
+                )
+                /
+                sum by (namespace, app) (
+                  count_over_time({job="kubernetes-pods"} [5m])
+                )
+              ) * 100
+
+      # Service health indicators
+      - name: service_health_metrics
+        interval: 1m
+        rules:
+          # Service startup events
+          - record: log:service:startup:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(started|starting|initialized|ready|listening)" [1m])
+              )
+
+          # Service shutdown events
+          - record: log:service:shutdown:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(shutdown|stopping|terminated|graceful)" [1m])
+              )
+
+          # Health check failures
+          - record: log:health:failures:count1m
+            expr: |
+              sum by (namespace, app) (
+                count_over_time({job="kubernetes-pods"} |~ "(?i)(health.?check|liveness|readiness).*(failed|unhealthy)" [1m])
+              )

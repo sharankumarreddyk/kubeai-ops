@@ -1,0 +1,73 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sblockprivileged
+  annotations:
+    description: Blocks containers running as privileged or with privilege escalation
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sBlockPrivileged
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            exemptImages:
+              type: array
+              description: List of images exempt from this policy
+              items:
+                type: string
+            allowPrivilegeEscalation:
+              type: boolean
+              description: Whether to allow privilege escalation (default false)
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sblockprivileged
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          not is_exempt(container)
+          container.securityContext.privileged == true
+          msg := sprintf("Container '%v' in %v/%v is running as privileged which is not allowed", [container.name, input.review.object.kind, input.review.object.metadata.name])
+        }
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          not is_exempt(container)
+          not allow_privilege_escalation
+          container.securityContext.allowPrivilegeEscalation == true
+          msg := sprintf("Container '%v' in %v/%v has allowPrivilegeEscalation set to true which is not allowed", [container.name, input.review.object.kind, input.review.object.metadata.name])
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.ephemeralContainers[_]
+        }
+
+        allow_privilege_escalation {
+          input.parameters.allowPrivilegeEscalation == true
+        }
+
+        is_exempt(container) {
+          exempt_images := object.get(input.parameters, "exemptImages", [])
+          img := container.image
+          exemption := exempt_images[_]
+          startswith(img, exemption)
+        }

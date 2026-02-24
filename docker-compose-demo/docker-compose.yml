@@ -1,0 +1,352 @@
+# =============================================================================
+# KubeAI-Ops Docker Compose Demo
+# =============================================================================
+# A complete observability and AI incident response stack without Kubernetes.
+# Run with: docker-compose up -d
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # PostgreSQL Database
+  # ===========================================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: kubeai-postgres
+    environment:
+      POSTGRES_USER: kubeai
+      POSTGRES_PASSWORD: kubeai_password
+      POSTGRES_DB: incidents
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kubeai -d incidents"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # Prometheus - Metrics Collection
+  # ===========================================================================
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: kubeai-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # AlertManager - Alert Routing
+  # ===========================================================================
+  alertmanager:
+    image: prom/alertmanager:v0.26.0
+    container_name: kubeai-alertmanager
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+      - '--web.external-url=http://localhost:9093'
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9093/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # Loki - Log Aggregation
+  # ===========================================================================
+  loki:
+    image: grafana/loki:2.9.3
+    container_name: kubeai-loki
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # Promtail - Log Shipper
+  # ===========================================================================
+  promtail:
+    image: grafana/promtail:2.9.3
+    container_name: kubeai-promtail
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - promtail_positions:/positions
+    depends_on:
+      - loki
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9080/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # Grafana - Visualization
+  # ===========================================================================
+  grafana:
+    image: grafana/grafana:10.2.3
+    container_name: kubeai-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_INSTALL_PLUGINS: grafana-clock-panel,grafana-simple-json-datasource
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3002:3000"
+    depends_on:
+      - prometheus
+      - loki
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # AI Incident Agent
+  # ===========================================================================
+  ai-agent:
+    build:
+      context: ../ai-incident-agent
+      dockerfile: Dockerfile
+      target: development
+    container_name: kubeai-ai-agent
+    environment:
+      # =======================================================================
+      # AI Engine Configuration
+      # =======================================================================
+      # Options: mock, claude, openai, ollama, bedrock
+      AI_ENGINE_BACKEND: "${AI_ENGINE_BACKEND:-mock}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      # For Ollama, use docker-compose.override.yml to enable the ollama service
+      OLLAMA_URL: "${OLLAMA_URL:-http://ollama:11434}"
+      # For AWS Bedrock
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
+      AWS_REGION: "${AWS_REGION:-us-east-1}"
+
+      # =======================================================================
+      # ChatOps Configuration (Sprint 1)
+      # =======================================================================
+      # Slack Integration
+      SLACK_BOT_TOKEN: "${SLACK_BOT_TOKEN:-}"
+      SLACK_SIGNING_SECRET: "${SLACK_SIGNING_SECRET:-}"
+      SLACK_WEBHOOK_URL: "${SLACK_WEBHOOK_URL:-}"
+      # Discord Integration
+      DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN:-}"
+      DISCORD_WEBHOOK_URL: "${DISCORD_WEBHOOK_URL:-}"
+      # Microsoft Teams Integration
+      TEAMS_APP_ID: "${TEAMS_APP_ID:-}"
+      TEAMS_APP_PASSWORD: "${TEAMS_APP_PASSWORD:-}"
+      TEAMS_WEBHOOK_URL: "${TEAMS_WEBHOOK_URL:-}"
+
+      # =======================================================================
+      # External Integrations (Sprint 3)
+      # =======================================================================
+      # PagerDuty
+      PAGERDUTY_API_KEY: "${PAGERDUTY_API_KEY:-}"
+      PAGERDUTY_ROUTING_KEY: "${PAGERDUTY_ROUTING_KEY:-}"
+      # OpsGenie
+      OPSGENIE_API_KEY: "${OPSGENIE_API_KEY:-}"
+      # Jira Integration
+      JIRA_URL: "${JIRA_URL:-}"
+      JIRA_EMAIL: "${JIRA_EMAIL:-}"
+      JIRA_API_TOKEN: "${JIRA_API_TOKEN:-}"
+      JIRA_PROJECT_KEY: "${JIRA_PROJECT_KEY:-}"
+      # GitHub Integration
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      GITHUB_REPO: "${GITHUB_REPO:-}"
+      # Datadog Integration
+      DD_API_KEY: "${DD_API_KEY:-}"
+      DD_APP_KEY: "${DD_APP_KEY:-}"
+      DD_SITE: "${DD_SITE:-datadoghq.com}"
+
+      # =======================================================================
+      # Privacy & Anonymization (Sprint 2)
+      # =======================================================================
+      ANONYMIZATION_ENABLED: "${ANONYMIZATION_ENABLED:-true}"
+      ANONYMIZATION_PATTERNS: "${ANONYMIZATION_PATTERNS:-}"
+      PII_DETECTION_ENABLED: "${PII_DETECTION_ENABLED:-true}"
+
+      # =======================================================================
+      # Learning System (Sprint 6)
+      # =======================================================================
+      LEARNING_ENABLED: "${LEARNING_ENABLED:-true}"
+      FEEDBACK_COLLECTION_ENABLED: "${FEEDBACK_COLLECTION_ENABLED:-true}"
+      PATTERN_LEARNING_ENABLED: "${PATTERN_LEARNING_ENABLED:-true}"
+
+      # =======================================================================
+      # Authentication (Sprint 6) - Disabled for demo
+      # =======================================================================
+      INCIDENT_AGENT_AUTH_ENABLED: "${INCIDENT_AGENT_AUTH_ENABLED:-false}"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY:-demo-secret-key-change-in-production}"
+      API_KEY_HEADER: "${API_KEY_HEADER:-X-API-Key}"
+
+      # =======================================================================
+      # Infrastructure URLs
+      # =======================================================================
+      PROMETHEUS_URL: "http://prometheus:9090"
+      ALERTMANAGER_URL: "http://alertmanager:9093"
+      LOKI_URL: "http://loki:3100"
+      REDIS_URL: "${REDIS_URL:-}"
+
+      # =======================================================================
+      # Database
+      # =======================================================================
+      DATABASE_URL: "postgresql+asyncpg://kubeai:kubeai_password@postgres:5432/incidents"
+
+      # =======================================================================
+      # Kubernetes (disabled for Docker-only demo)
+      # =======================================================================
+      KUBERNETES_IN_CLUSTER: "false"
+
+      # =======================================================================
+      # Logging & Telemetry
+      # =======================================================================
+      LOG_LEVEL: "${LOG_LEVEL:-DEBUG}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+      METRICS_ENABLED: "${METRICS_ENABLED:-true}"
+    ports:
+      - "8085:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+      alertmanager:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # Incident Dashboard
+  # ===========================================================================
+  dashboard:
+    build:
+      context: ../incident-dashboard
+      dockerfile: Dockerfile
+    container_name: kubeai-dashboard
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      # API endpoint for the AI agent
+      PUBLIC_API_URL: "http://localhost:8085"
+    ports:
+      - "3001:3000"
+    depends_on:
+      ai-agent:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubeai-network
+
+  # ===========================================================================
+  # Sample "Broken" Application - For Demo Incidents
+  # ===========================================================================
+  sample-app:
+    build:
+      context: ./sample-app
+      dockerfile: Dockerfile
+    container_name: kubeai-sample-app
+    environment:
+      APP_NAME: sample-app
+      LOG_LEVEL: INFO
+      ENABLE_METRICS: "true"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      - "logging=promtail"
+      - "app=sample-app"
+    networks:
+      - kubeai-network
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  kubeai-network:
+    driver: bridge
+    name: kubeai-network
+
+# =============================================================================
+# Volumes
+# =============================================================================
+volumes:
+  postgres_data:
+    name: kubeai-postgres-data
+  prometheus_data:
+    name: kubeai-prometheus-data
+  alertmanager_data:
+    name: kubeai-alertmanager-data
+  loki_data:
+    name: kubeai-loki-data
+  grafana_data:
+    name: kubeai-grafana-data
+  promtail_positions:
+    name: kubeai-promtail-positions

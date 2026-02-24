@@ -1,0 +1,267 @@
+# Cluster Roles for GitOps Platform
+# Defines cluster-wide roles for different access levels
+---
+# Platform Admin Role - Full cluster access
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: platform-admin
+  labels:
+    app.kubernetes.io/name: platform-admin
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+    rbac.kubernetes.io/aggregate-to-admin: "true"
+  annotations:
+    description: "Full cluster administrative access for platform administrators"
+    rbac.kubernetes.io/autoupdate: "true"
+rules:
+  # Full access to all resources
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["*"]
+  # Non-resource URLs (API discovery, health checks)
+  - nonResourceURLs: ["*"]
+    verbs: ["*"]
+---
+# Developer Role - Namespace-scoped access for development
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: developer
+  labels:
+    app.kubernetes.io/name: developer
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Developer access for application deployment and debugging"
+    rbac.kubernetes.io/scope: "namespace"
+rules:
+  # Core resources - read and manage pods
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - pods/status
+      - pods/exec
+      - pods/portforward
+      - pods/attach
+    verbs: ["get", "list", "watch", "create", "delete"]
+  # Services and endpoints
+  - apiGroups: [""]
+    resources:
+      - services
+      - endpoints
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # ConfigMaps and Secrets (limited)
+  - apiGroups: [""]
+    resources:
+      - configmaps
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources:
+      - secrets
+    verbs: ["get", "list", "watch"]  # Read-only for secrets
+  # Persistent Volume Claims
+  - apiGroups: [""]
+    resources:
+      - persistentvolumeclaims
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Events
+  - apiGroups: [""]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
+  # Deployments, ReplicaSets, StatefulSets
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - deployments/status
+      - deployments/scale
+      - replicasets
+      - statefulsets
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Jobs and CronJobs
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - cronjobs
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Ingresses
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Horizontal Pod Autoscalers
+  - apiGroups: ["autoscaling"]
+    resources:
+      - horizontalpodautoscalers
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Pod Disruption Budgets
+  - apiGroups: ["policy"]
+    resources:
+      - poddisruptionbudgets
+    verbs: ["get", "list", "watch"]
+---
+# Read-Only Role - View-only access across cluster
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: readonly
+  labels:
+    app.kubernetes.io/name: readonly
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Read-only access for viewing cluster resources"
+    rbac.kubernetes.io/scope: "cluster"
+rules:
+  # Core resources - read only
+  - apiGroups: [""]
+    resources:
+      - namespaces
+      - pods
+      - pods/log
+      - pods/status
+      - services
+      - endpoints
+      - configmaps
+      - persistentvolumeclaims
+      - persistentvolumes
+      - events
+      - nodes
+      - resourcequotas
+      - limitranges
+    verbs: ["get", "list", "watch"]
+  # Apps resources
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+      - statefulsets
+      - daemonsets
+    verbs: ["get", "list", "watch"]
+  # Batch resources
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - cronjobs
+    verbs: ["get", "list", "watch"]
+  # Networking
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+      - networkpolicies
+    verbs: ["get", "list", "watch"]
+  # Autoscaling
+  - apiGroups: ["autoscaling"]
+    resources:
+      - horizontalpodautoscalers
+    verbs: ["get", "list", "watch"]
+  # Policy
+  - apiGroups: ["policy"]
+    resources:
+      - poddisruptionbudgets
+    verbs: ["get", "list", "watch"]
+  # RBAC (view only)
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources:
+      - roles
+      - rolebindings
+      - clusterroles
+      - clusterrolebindings
+    verbs: ["get", "list", "watch"]
+---
+# Monitoring Role - Access for Prometheus/Grafana
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: monitoring
+  labels:
+    app.kubernetes.io/name: monitoring
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Access for monitoring systems (Prometheus, Grafana)"
+    rbac.kubernetes.io/scope: "cluster"
+rules:
+  # Core resources for service discovery
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - nodes/proxy
+      - nodes/metrics
+      - services
+      - endpoints
+      - pods
+      - configmaps
+    verbs: ["get", "list", "watch"]
+  # Access to metrics endpoint
+  - apiGroups: [""]
+    resources:
+      - pods/log
+    verbs: ["get"]
+  # Apps for target discovery
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+      - statefulsets
+      - daemonsets
+    verbs: ["get", "list", "watch"]
+  # Networking for service discovery
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch"]
+  # Non-resource URLs for metrics
+  - nonResourceURLs:
+      - /metrics
+      - /metrics/cadvisor
+      - /healthz
+      - /readyz
+      - /livez
+    verbs: ["get"]
+  # Extensions for ingress (older API)
+  - apiGroups: ["extensions"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch"]
+---
+# CI/CD Pipeline Role - For automated deployments
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cicd-pipeline
+  labels:
+    app.kubernetes.io/name: cicd-pipeline
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Access for CI/CD pipelines to deploy applications"
+    rbac.kubernetes.io/scope: "namespace"
+rules:
+  # Deployments
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - deployments/status
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # Services
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+      - secrets
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # Jobs for migrations
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+    verbs: ["get", "list", "watch", "create", "delete"]
+  # Pods for status checks
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/status
+      - pods/log
+    verbs: ["get", "list", "watch"]

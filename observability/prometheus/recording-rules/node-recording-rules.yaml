@@ -1,0 +1,402 @@
+# Node Recording Rules
+# PrometheusRule CRD for pre-computed node metrics
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: node-recording-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: recording-rules
+    prometheus: kube-prometheus
+    role: recording-rules
+spec:
+  groups:
+    # CPU Recording Rules
+    - name: node.cpu.rules
+      interval: 30s
+      rules:
+        # Average CPU utilization per node (0-1 scale)
+        - record: node:cpu:utilization
+          expr: |
+            1 - avg by (instance, node) (
+              rate(node_cpu_seconds_total{mode="idle"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU utilization by mode
+        - record: node:cpu:utilization_by_mode
+          expr: |
+            avg by (instance, node, mode) (
+              rate(node_cpu_seconds_total[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # User CPU utilization
+        - record: node:cpu:user_utilization
+          expr: |
+            avg by (instance, node) (
+              rate(node_cpu_seconds_total{mode="user"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # System CPU utilization
+        - record: node:cpu:system_utilization
+          expr: |
+            avg by (instance, node) (
+              rate(node_cpu_seconds_total{mode="system"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # IOWait CPU utilization
+        - record: node:cpu:iowait_utilization
+          expr: |
+            avg by (instance, node) (
+              rate(node_cpu_seconds_total{mode="iowait"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # CPU saturation (load average / CPU count)
+        - record: node:cpu:saturation
+          expr: |
+            node_load1 / count by (instance, node) (node_cpu_seconds_total{mode="idle"})
+          labels:
+            recording_rule: "true"
+
+    # Memory Recording Rules
+    - name: node.memory.rules
+      interval: 30s
+      rules:
+        # Memory utilization (used / total)
+        - record: node:memory:utilization
+          expr: |
+            1 - (
+              (
+                node_memory_MemAvailable_bytes
+                or
+                (node_memory_MemFree_bytes + node_memory_Buffers_bytes + node_memory_Cached_bytes)
+              )
+              /
+              node_memory_MemTotal_bytes
+            )
+          labels:
+            recording_rule: "true"
+
+        # Available memory in bytes
+        - record: node:memory:available_bytes
+          expr: |
+            node_memory_MemAvailable_bytes
+            or
+            (node_memory_MemFree_bytes + node_memory_Buffers_bytes + node_memory_Cached_bytes)
+          labels:
+            recording_rule: "true"
+
+        # Used memory in bytes
+        - record: node:memory:used_bytes
+          expr: |
+            node_memory_MemTotal_bytes - (
+              node_memory_MemAvailable_bytes
+              or
+              (node_memory_MemFree_bytes + node_memory_Buffers_bytes + node_memory_Cached_bytes)
+            )
+          labels:
+            recording_rule: "true"
+
+        # Total memory in bytes
+        - record: node:memory:total_bytes
+          expr: |
+            node_memory_MemTotal_bytes
+          labels:
+            recording_rule: "true"
+
+        # Memory saturation (pages swapped in/out)
+        - record: node:memory:saturation
+          expr: |
+            rate(node_vmstat_pgpgin[5m]) + rate(node_vmstat_pgpgout[5m])
+          labels:
+            recording_rule: "true"
+
+        # Swap utilization
+        - record: node:memory:swap_utilization
+          expr: |
+            (node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes)
+            /
+            node_memory_SwapTotal_bytes
+          labels:
+            recording_rule: "true"
+
+    # Disk Recording Rules
+    - name: node.disk.rules
+      interval: 30s
+      rules:
+        # Disk utilization (used / total)
+        - record: node:disk:utilization
+          expr: |
+            1 - (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+              /
+              node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            )
+          labels:
+            recording_rule: "true"
+
+        # Available disk space in bytes
+        - record: node:disk:available_bytes
+          expr: |
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          labels:
+            recording_rule: "true"
+
+        # Used disk space in bytes
+        - record: node:disk:used_bytes
+          expr: |
+            node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            -
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+          labels:
+            recording_rule: "true"
+
+        # Disk I/O utilization
+        - record: node:disk:io_utilization
+          expr: |
+            rate(node_disk_io_time_seconds_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Disk read bytes per second
+        - record: node:disk:read_bytes_per_second
+          expr: |
+            rate(node_disk_read_bytes_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Disk write bytes per second
+        - record: node:disk:write_bytes_per_second
+          expr: |
+            rate(node_disk_written_bytes_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Disk read IOPS
+        - record: node:disk:read_iops
+          expr: |
+            rate(node_disk_reads_completed_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Disk write IOPS
+        - record: node:disk:write_iops
+          expr: |
+            rate(node_disk_writes_completed_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Disk read latency
+        - record: node:disk:read_latency_seconds
+          expr: |
+            rate(node_disk_read_time_seconds_total[5m])
+            /
+            rate(node_disk_reads_completed_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Disk write latency
+        - record: node:disk:write_latency_seconds
+          expr: |
+            rate(node_disk_write_time_seconds_total[5m])
+            /
+            rate(node_disk_writes_completed_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Inode utilization
+        - record: node:disk:inode_utilization
+          expr: |
+            1 - (
+              node_filesystem_files_free{fstype!~"tmpfs|overlay|squashfs"}
+              /
+              node_filesystem_files{fstype!~"tmpfs|overlay|squashfs"}
+            )
+          labels:
+            recording_rule: "true"
+
+    # Network Recording Rules
+    - name: node.network.rules
+      interval: 30s
+      rules:
+        # Network receive bytes total rate
+        - record: node:network:receive_bytes_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_receive_bytes_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network transmit bytes total rate
+        - record: node:network:transmit_bytes_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_transmit_bytes_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network receive packets rate
+        - record: node:network:receive_packets_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_receive_packets_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network transmit packets rate
+        - record: node:network:transmit_packets_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_transmit_packets_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network receive errors rate
+        - record: node:network:receive_errors_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_receive_errs_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network transmit errors rate
+        - record: node:network:transmit_errors_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_transmit_errs_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network receive drops rate
+        - record: node:network:receive_drops_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_receive_drop_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network transmit drops rate
+        - record: node:network:transmit_drops_total
+          expr: |
+            sum by (instance, node) (
+              rate(node_network_transmit_drop_total{device!~"lo|veth.*|docker.*|flannel.*|cni.*"}[5m])
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network saturation (packet drops / total packets)
+        - record: node:network:saturation
+          expr: |
+            (
+              sum by (instance, node) (rate(node_network_receive_drop_total{device!~"lo|veth.*"}[5m]))
+              +
+              sum by (instance, node) (rate(node_network_transmit_drop_total{device!~"lo|veth.*"}[5m]))
+            )
+            /
+            (
+              sum by (instance, node) (rate(node_network_receive_packets_total{device!~"lo|veth.*"}[5m]))
+              +
+              sum by (instance, node) (rate(node_network_transmit_packets_total{device!~"lo|veth.*"}[5m]))
+            )
+          labels:
+            recording_rule: "true"
+
+        # Network bandwidth utilization per interface (requires interface speed)
+        - record: node:network:bandwidth_utilization
+          expr: |
+            (
+              rate(node_network_receive_bytes_total[5m])
+              +
+              rate(node_network_transmit_bytes_total[5m])
+            ) * 8 / node_network_speed_bytes / 8
+          labels:
+            recording_rule: "true"
+
+    # System Recording Rules
+    - name: node.system.rules
+      interval: 30s
+      rules:
+        # Uptime in seconds
+        - record: node:system:uptime_seconds
+          expr: |
+            time() - node_boot_time_seconds
+          labels:
+            recording_rule: "true"
+
+        # Number of running processes
+        - record: node:system:processes_running
+          expr: |
+            node_procs_running
+          labels:
+            recording_rule: "true"
+
+        # Number of blocked processes
+        - record: node:system:processes_blocked
+          expr: |
+            node_procs_blocked
+          labels:
+            recording_rule: "true"
+
+        # Open file descriptors utilization
+        - record: node:system:fd_utilization
+          expr: |
+            node_filefd_allocated / node_filefd_maximum
+          labels:
+            recording_rule: "true"
+
+        # Context switches rate
+        - record: node:system:context_switches
+          expr: |
+            rate(node_context_switches_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Interrupts rate
+        - record: node:system:interrupts
+          expr: |
+            rate(node_intr_total[5m])
+          labels:
+            recording_rule: "true"
+
+        # Load averages
+        - record: node:system:load1
+          expr: |
+            node_load1
+          labels:
+            recording_rule: "true"
+
+        - record: node:system:load5
+          expr: |
+            node_load5
+          labels:
+            recording_rule: "true"
+
+        - record: node:system:load15
+          expr: |
+            node_load15
+          labels:
+            recording_rule: "true"
+
+        # Entropy available
+        - record: node:system:entropy_available
+          expr: |
+            node_entropy_available_bits
+          labels:
+            recording_rule: "true"

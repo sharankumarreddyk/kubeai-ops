@@ -1,0 +1,368 @@
+# PodMonitor for Application Pods
+# Used for pods that don't have an associated Service
+# Or for sidecar containers that need separate monitoring
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: application-pods
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: application-podmonitor
+    app.kubernetes.io/component: monitoring
+    team: platform
+    release: prometheus
+spec:
+  # Job label for Prometheus
+  jobLabel: kubernetes-pods
+
+  # Selector for pods to monitor
+  selector:
+    matchLabels:
+      prometheus.io/scrape: "true"
+    matchExpressions:
+      # Exclude system pods
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values:
+          - system
+          - infrastructure
+      # Include only application pods
+      - key: app.kubernetes.io/part-of
+        operator: In
+        values:
+          - gitops-platform
+          - microservices
+          - applications
+
+  # Namespace selector
+  namespaceSelector:
+    matchNames:
+      - default
+      - production
+      - staging
+      - development
+      - api-gateway
+      - order-service
+      - notification-service
+      - user-service
+      - inventory-service
+      - payment-service
+
+  # Pod metrics endpoints
+  podMetricsEndpoints:
+    # Primary application metrics
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      honorLabels: true
+      honorTimestamps: true
+
+      # Filter containers (useful when pods have sidecars)
+      filterRunning: true
+
+      # Relabel configurations
+      relabelings:
+        # Add cluster label
+        - sourceLabels: []
+          targetLabel: cluster
+          replacement: primary
+
+        # Add environment label from namespace
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: (production|staging|development)
+          replacement: $1
+
+        # Default environment for other namespaces
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: '(default|.*-service)'
+          replacement: 'development'
+
+        # Pod labels
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+          targetLabel: app
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_version]
+          targetLabel: version
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+          targetLabel: component
+
+        # Pod metadata
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+
+        - sourceLabels: [__meta_kubernetes_pod_container_name]
+          targetLabel: container
+
+        # Controller info
+        - sourceLabels: [__meta_kubernetes_pod_controller_kind]
+          targetLabel: controller_kind
+
+        - sourceLabels: [__meta_kubernetes_pod_controller_name]
+          targetLabel: controller_name
+
+        # Team label from pod annotation
+        - sourceLabels: [__meta_kubernetes_pod_annotation_team]
+          targetLabel: team
+
+        # Service label from pod annotation
+        - sourceLabels: [__meta_kubernetes_pod_annotation_service]
+          targetLabel: service
+
+      # Metric relabel configurations
+      metricRelabelings:
+        # Drop verbose runtime metrics
+        - sourceLabels: [__name__]
+          regex: 'go_gc_.*'
+          action: drop
+
+        - sourceLabels: [__name__]
+          regex: 'go_memstats_.*'
+          action: drop
+
+        - sourceLabels: [__name__]
+          regex: 'promhttp_.*'
+          action: drop
+
+        # Normalize paths
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/[a-z]+/[a-zA-Z0-9-]+'
+          targetLabel: path
+          replacement: '/api/v1/:resource/:id'
+
+        # Drop high-cardinality labels
+        - sourceLabels: [request_id]
+          regex: '.+'
+          action: labeldrop
+
+        - sourceLabels: [trace_id]
+          regex: '.+'
+          action: labeldrop
+
+        - sourceLabels: [span_id]
+          regex: '.+'
+          action: labeldrop
+
+    # Sidecar container metrics (e.g., Envoy proxy)
+    - port: envoy-metrics
+      path: /stats/prometheus
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: sidecar
+          replacement: envoy
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+          targetLabel: app
+
+      metricRelabelings:
+        # Keep only relevant Envoy metrics
+        - sourceLabels: [__name__]
+          regex: 'envoy_cluster_upstream_rq.*'
+          action: keep
+
+        - sourceLabels: [__name__]
+          regex: 'envoy_http_downstream_rq.*'
+          action: keep
+
+        - sourceLabels: [__name__]
+          regex: 'envoy_cluster_health_check.*'
+          action: keep
+
+    # Init container metrics (for batch/migration jobs)
+    - port: init-metrics
+      path: /metrics
+      interval: 60s
+      scrapeTimeout: 30s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: container_type
+          replacement: init
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+  # Sample limit per scrape
+  sampleLimit: 10000
+
+  # Target limit
+  targetLimit: 500
+
+  # Label limits
+  labelLimit: 50
+  labelNameLengthLimit: 256
+  labelValueLengthLimit: 2048
+
+  # Attach node metadata
+  attachMetadata:
+    node: true
+
+---
+# Additional PodMonitor for batch jobs
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: batch-jobs
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: batch-jobs-podmonitor
+    app.kubernetes.io/component: monitoring
+    team: platform
+    release: prometheus
+spec:
+  jobLabel: kubernetes-batch-jobs
+
+  selector:
+    matchLabels:
+      prometheus.io/scrape: "true"
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - batch
+          - job
+          - cronjob
+          - migration
+
+  namespaceSelector:
+    any: true
+
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 15s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: cluster
+          replacement: primary
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+          targetLabel: job_name
+
+        - sourceLabels: [__meta_kubernetes_pod_label_batch_kubernetes_io_job_name]
+          targetLabel: batch_job
+
+        - sourceLabels: [__meta_kubernetes_pod_controller_kind]
+          targetLabel: controller_kind
+
+      metricRelabelings:
+        # Keep batch-specific metrics
+        - sourceLabels: [__name__]
+          regex: '(batch_.*|job_.*|migration_.*)'
+          action: keep
+
+        # Add job type label
+        - sourceLabels: []
+          targetLabel: workload_type
+          replacement: batch
+
+  sampleLimit: 5000
+  targetLimit: 100
+
+---
+# PodMonitor for sidecar-injected pods (e.g., Istio/Linkerd)
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: service-mesh-sidecars
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: service-mesh-sidecars
+    app.kubernetes.io/component: monitoring
+    team: platform
+    release: prometheus
+spec:
+  jobLabel: service-mesh
+
+  selector:
+    matchExpressions:
+      # Istio sidecar
+      - key: security.istio.io/tlsMode
+        operator: Exists
+      # Or has sidecar annotation
+      - key: sidecar.istio.io/inject
+        operator: In
+        values:
+          - "true"
+
+  namespaceSelector:
+    any: true
+
+  podMetricsEndpoints:
+    # Istio Envoy sidecar metrics
+    - port: http-envoy-prom
+      path: /stats/prometheus
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: mesh
+          replacement: istio
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        - sourceLabels: [__meta_kubernetes_pod_label_app]
+          targetLabel: app
+
+        - sourceLabels: [__meta_kubernetes_pod_label_version]
+          targetLabel: version
+
+      metricRelabelings:
+        # Keep only relevant Istio/Envoy metrics
+        - sourceLabels: [__name__]
+          regex: '(istio_.*|envoy_cluster_upstream_rq.*|envoy_cluster_upstream_cx.*)'
+          action: keep
+
+        # Standardize Istio metric labels
+        - sourceLabels: [destination_service]
+          regex: '(.+)\.(.+)\.svc\.cluster\.local'
+          targetLabel: destination_service_name
+          replacement: '$1'
+
+        - sourceLabels: [destination_service]
+          regex: '(.+)\.(.+)\.svc\.cluster\.local'
+          targetLabel: destination_service_namespace
+          replacement: '$2'
+
+  sampleLimit: 20000
+  targetLimit: 500

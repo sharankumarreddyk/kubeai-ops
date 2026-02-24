@@ -1,0 +1,147 @@
+================================================================================
+  _  __     _           _    ___        ___
+ | |/ /   _| |__   ___  / \  |_ _|      / _ \ _ __  ___
+ | ' / | | | '_ \ / _ \/  _\ | | _____ | | | | '_ \/ __|
+ | . \ |_| | |_) |  __/ (_| || ||_____|| |_| | |_) \__ \
+ |_|\_\__,_|_.__/ \___|\__,_|___|       \___/| .__/|___/
+                                             |_|
+================================================================================
+
+Thank you for installing {{ .Chart.Name }}!
+
+Chart Version: {{ .Chart.Version }}
+App Version:   {{ .Chart.AppVersion }}
+
+================================================================================
+                           GETTING STARTED
+================================================================================
+
+{{- if .Values.dashboard.enabled }}
+
+1. Access the Dashboard:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+   Dashboard URL: http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else if contains "NodePort" .Values.dashboard.service.type }}
+   export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "kubeai-ops.dashboard.fullname" . }})
+   export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
+   echo "Dashboard URL: http://$NODE_IP:$NODE_PORT"
+{{- else if contains "LoadBalancer" .Values.dashboard.service.type }}
+   NOTE: It may take a few minutes for the LoadBalancer IP to be available.
+   Watch the status with: kubectl get --namespace {{ .Release.Namespace }} svc -w {{ include "kubeai-ops.dashboard.fullname" . }}
+
+   export SERVICE_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} {{ include "kubeai-ops.dashboard.fullname" . }} --template "{{"{{ range (index .status.loadBalancer.ingress 0) }}{{.}}{{ end }}"}}")
+   echo "Dashboard URL: http://$SERVICE_IP:{{ .Values.dashboard.service.port }}"
+{{- else if contains "ClusterIP" .Values.dashboard.service.type }}
+   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kubeai-ops.dashboard.fullname" . }} 3000:{{ .Values.dashboard.service.port }}
+
+   Then open: http://localhost:3000
+{{- end }}
+{{- end }}
+
+{{- if .Values.aiAgent.enabled }}
+
+2. Access the AI Agent API:
+{{- if contains "ClusterIP" .Values.aiAgent.service.type }}
+   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kubeai-ops.aiAgent.fullname" . }} 8080:{{ .Values.aiAgent.service.port }}
+
+   API endpoint: http://localhost:8080
+   Health check: http://localhost:8080/health
+   Metrics:      http://localhost:8080/metrics
+{{- end }}
+{{- end }}
+
+================================================================================
+                           CONFIGURATION STATUS
+================================================================================
+
+Components:
+  - AI Agent:   {{ if .Values.aiAgent.enabled }}Enabled{{ else }}Disabled{{ end }}
+  - Dashboard:  {{ if .Values.dashboard.enabled }}Enabled{{ else }}Disabled{{ end }}
+  - PostgreSQL: {{ if .Values.postgresql.enabled }}Bundled{{ else }}External{{ end }}
+
+AI Configuration:
+  - Provider:   {{ .Values.aiAgent.config.provider }}
+  - Model:      {{ .Values.aiAgent.config.model }}
+
+Integrations:
+  - Prometheus: {{ if .Values.prometheus.enabled }}{{ if .Values.prometheus.existing.enabled }}External{{ else }}Enabled{{ end }}{{ else }}Disabled{{ end }}
+  - Slack:      {{ if .Values.slack.enabled }}Enabled{{ else }}Disabled{{ end }}
+  - PagerDuty:  {{ if .Values.pagerduty.enabled }}Enabled{{ else }}Disabled{{ end }}
+
+Security:
+  - RBAC:       {{ if .Values.rbac.create }}{{ if .Values.rbac.clusterWide }}Cluster-wide{{ else }}Namespace-scoped{{ end }}{{ else }}Disabled{{ end }}
+
+================================================================================
+                           NEXT STEPS
+================================================================================
+
+{{- if not .Values.aiAgent.apiKeys.existingSecret }}
+{{- if or (not .Values.aiAgent.apiKeys.openaiApiKey) (not .Values.aiAgent.apiKeys.anthropicApiKey) }}
+
+** IMPORTANT: API Key Configuration Required **
+
+You need to configure your AI provider API key. Create a secret:
+
+   kubectl create secret generic {{ include "kubeai-ops.apiKeys.secretName" . }} \
+     --namespace {{ .Release.Namespace }} \
+{{- if eq .Values.aiAgent.config.provider "openai" }}
+     --from-literal={{ .Values.aiAgent.apiKeys.openaiKeyRef }}=<your-openai-api-key>
+{{- else }}
+     --from-literal={{ .Values.aiAgent.apiKeys.anthropicKeyRef }}=<your-anthropic-api-key>
+{{- end }}
+
+Or update your values.yaml with:
+
+   aiAgent:
+     apiKeys:
+       existingSecret: "your-existing-secret-name"
+
+{{- end }}
+{{- end }}
+
+{{- if and .Values.slack.enabled (not .Values.slack.webhook.existingSecret) (not .Values.slack.webhook.url) }}
+
+** Slack Integration: Webhook Configuration Required **
+
+Create a Slack webhook secret:
+
+   kubectl create secret generic {{ include "kubeai-ops.slack.secretName" . }} \
+     --namespace {{ .Release.Namespace }} \
+     --from-literal={{ .Values.slack.webhook.urlKey }}=<your-slack-webhook-url>
+
+{{- end }}
+
+================================================================================
+                           USEFUL COMMANDS
+================================================================================
+
+# View AI Agent logs
+kubectl logs -f -l app.kubernetes.io/component=ai-agent -n {{ .Release.Namespace }}
+
+# View Dashboard logs
+kubectl logs -f -l app.kubernetes.io/component=dashboard -n {{ .Release.Namespace }}
+
+# Check pod status
+kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+# View all resources
+kubectl get all -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+
+# Upgrade the release
+helm upgrade {{ .Release.Name }} kubeai-ops/kubeai-ops -n {{ .Release.Namespace }} -f values.yaml
+
+# Uninstall the release
+helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+================================================================================
+                           DOCUMENTATION
+================================================================================
+
+For more information, visit:
+  - Documentation: https://kubeai-ops.io/docs
+  - GitHub:        https://github.com/example/kubeai-ops
+  - Support:       https://github.com/example/kubeai-ops/issues
+
+================================================================================

@@ -1,0 +1,182 @@
+---
+# AI Incident Agent ConfigMap
+# Non-sensitive configuration data
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-incident-agent-config
+  namespace: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/instance: ai-incident-agent
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: config
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/managed-by: argocd
+  annotations:
+    description: "Configuration for AI Incident Agent"
+data:
+  # Environment settings
+  ENVIRONMENT: "production"
+  LOG_LEVEL: "INFO"
+  LOG_FORMAT: "json"
+
+  # Prometheus configuration
+  PROMETHEUS_URL: "http://prometheus-server.monitoring.svc.cluster.local:9090"
+  PROMETHEUS_TIMEOUT: "30"
+
+  # Loki configuration
+  LOKI_URL: "http://loki.monitoring.svc.cluster.local:3100"
+  LOKI_TIMEOUT: "30"
+
+  # OpenTelemetry configuration
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4317"
+  OTEL_TRACES_SAMPLER: "parentbased_traceidratio"
+  OTEL_TRACES_SAMPLER_ARG: "0.1"
+
+  # AI Engine configuration
+  AI_BACKEND: "claude"
+  AI_MODEL: "claude-sonnet-4-20250514"
+  AI_MAX_TOKENS: "4096"
+  AI_TEMPERATURE: "0.3"
+
+  # Kubernetes configuration
+  KUBERNETES_IN_CLUSTER: "true"
+
+  # Remediation settings
+  REMEDIATION_ENABLED: "true"
+  REMEDIATION_AUTO_REMEDIATE: "false"
+  REMEDIATION_DRY_RUN: "false"
+
+  # Server configuration
+  SERVER_HOST: "0.0.0.0"
+  SERVER_PORT: "8000"
+  SERVER_WORKERS: "4"
+
+  # Agent configuration file
+  agent-config.yaml: |
+    # AI Engine Configuration
+    ai_engine:
+      backend: "claude"
+      mock:
+        response_delay: 0.5
+        confidence_range:
+          min: 0.7
+          max: 0.95
+      claude:
+        model: "claude-sonnet-4-20250514"
+        api_key_env: "ANTHROPIC_API_KEY"
+        max_tokens: 4096
+        temperature: 0.3
+        retry:
+          max_attempts: 3
+          backoff_base: 2.0
+          backoff_max: 30.0
+
+    # Prometheus Configuration
+    prometheus:
+      url: "http://prometheus-server.monitoring.svc.cluster.local:9090"
+      timeout: 30
+      query_lookback: "15m"
+
+    # Loki Configuration
+    loki:
+      url: "http://loki.monitoring.svc.cluster.local:3100"
+      timeout: 30
+      query_limit: 5000
+
+    # Kubernetes Configuration
+    kubernetes:
+      in_cluster: true
+      namespace: "default"
+      namespaces_to_monitor:
+        - "default"
+        - "api-gateway"
+        - "order-service"
+        - "notification-service"
+        - "inventory-service"
+
+    # Remediation Configuration
+    remediation:
+      enabled: true
+      auto_remediate: false
+      dry_run: false
+      approval:
+        required: true
+        timeout: 300
+        default_action: "deny"
+      allowed_actions:
+        - name: "restart_pod"
+          risk_level: "low"
+          requires_approval: false
+          cooldown: 300
+        - name: "scale_deployment"
+          risk_level: "low"
+          requires_approval: false
+          cooldown: 600
+        - name: "rollback_deployment"
+          risk_level: "medium"
+          requires_approval: true
+          cooldown: 1800
+        - name: "drain_node"
+          risk_level: "high"
+          requires_approval: true
+          cooldown: 3600
+      constraints:
+        max_concurrent_actions: 3
+        max_actions_per_hour: 20
+        protected_namespaces:
+          - "kube-system"
+          - "monitoring"
+          - "argocd"
+
+    # Notifications Configuration
+    notifications:
+      enabled: true
+      slack:
+        enabled: true
+        webhook_url_env: "SLACK_WEBHOOK_URL"
+        channel: "#incidents"
+      pagerduty:
+        enabled: true
+        routing_key_env: "PAGERDUTY_ROUTING_KEY"
+
+    # Database Configuration
+    database:
+      url_env: "DATABASE_URL"
+      pool_size: 10
+      max_overflow: 20
+
+    # Redis Configuration
+    redis:
+      url_env: "REDIS_URL"
+      default_ttl: 300
+
+    # Logging Configuration
+    logging:
+      level: "INFO"
+      format: "json"
+
+    # Observability Configuration
+    observability:
+      metrics:
+        enabled: true
+        port: 8080
+        path: "/metrics"
+      tracing:
+        enabled: true
+        exporter: "otlp"
+        endpoint_env: "OTEL_EXPORTER_OTLP_ENDPOINT"
+        sample_rate: 0.1
+      health:
+        liveness_path: "/health/live"
+        readiness_path: "/health/ready"
+        startup_path: "/health/startup"
+
+    # Server Configuration
+    server:
+      host: "0.0.0.0"
+      port: 8000
+      workers: 4
+      timeout: 60

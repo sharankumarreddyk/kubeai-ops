@@ -1,0 +1,24 @@
+# Default Deny Network Policy
+# Denies all ingress and egress traffic by default for all pods in the namespace
+# Individual services must explicitly allow required traffic
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  labels:
+    app.kubernetes.io/name: default-deny
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: baseline
+  annotations:
+    description: "Default deny all ingress and egress traffic for namespace isolation"
+    security.kubernetes.io/severity: "high"
+    policy.kubernetes.io/reason: "Zero-trust network model - deny by default"
+spec:
+  podSelector: {}  # Applies to all pods in the namespace
+  policyTypes:
+    - Ingress
+    - Egress
+  # Empty ingress and egress rules = deny all
+  ingress: []
+  egress: []

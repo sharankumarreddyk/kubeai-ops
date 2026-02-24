@@ -1,0 +1,211 @@
+# =============================================================================
+# Prometheus Alert Rules for KubeAI-Ops Demo
+# =============================================================================
+# These alerts are designed to be easily triggered by the sample-app
+# to demonstrate the AI incident response workflow.
+# =============================================================================
+
+groups:
+  # ===========================================================================
+  # Sample Application Alerts
+  # ===========================================================================
+  - name: sample-app-alerts
+    interval: 10s
+    rules:
+      # -------------------------------------------------------------------------
+      # High Error Rate Alert
+      # -------------------------------------------------------------------------
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="sample-app", status=~"5.."}[1m])) /
+          sum(rate(http_requests_total{job="sample-app"}[1m])) > 0.1
+        for: 30s
+        labels:
+          severity: critical
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "High error rate detected in sample-app"
+          description: "Error rate is {{ $value | humanizePercentage }} (threshold: 10%)"
+          runbook_url: "https://docs.example.com/runbooks/high-error-rate"
+          dashboard_url: "http://localhost:3000/d/sample-app"
+
+      # -------------------------------------------------------------------------
+      # Service Down Alert
+      # -------------------------------------------------------------------------
+      - alert: ServiceDown
+        expr: up{job="sample-app"} == 0
+        for: 15s
+        labels:
+          severity: critical
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "Sample app is down"
+          description: "The sample-app service has been unreachable for more than 15 seconds"
+          runbook_url: "https://docs.example.com/runbooks/service-down"
+
+      # -------------------------------------------------------------------------
+      # High Memory Usage Alert
+      # -------------------------------------------------------------------------
+      - alert: HighMemoryUsage
+        expr: |
+          process_resident_memory_bytes{job="sample-app"} / 1024 / 1024 > 100
+        for: 30s
+        labels:
+          severity: warning
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "High memory usage in sample-app"
+          description: "Memory usage is {{ $value | humanize }}MB (threshold: 100MB)"
+          runbook_url: "https://docs.example.com/runbooks/high-memory"
+
+      # -------------------------------------------------------------------------
+      # Memory Leak Detected
+      # -------------------------------------------------------------------------
+      - alert: MemoryLeakDetected
+        expr: |
+          deriv(process_resident_memory_bytes{job="sample-app"}[5m]) > 1000000
+        for: 1m
+        labels:
+          severity: critical
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "Possible memory leak detected in sample-app"
+          description: "Memory is growing at {{ $value | humanize }}B/s"
+          runbook_url: "https://docs.example.com/runbooks/memory-leak"
+
+      # -------------------------------------------------------------------------
+      # High Latency Alert
+      # -------------------------------------------------------------------------
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job="sample-app"}[5m])) by (le)) > 1
+        for: 30s
+        labels:
+          severity: warning
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "High latency detected in sample-app"
+          description: "P95 latency is {{ $value | humanizeDuration }} (threshold: 1s)"
+          runbook_url: "https://docs.example.com/runbooks/high-latency"
+
+      # -------------------------------------------------------------------------
+      # High Request Rate (potential DDoS or traffic spike)
+      # -------------------------------------------------------------------------
+      - alert: HighRequestRate
+        expr: |
+          sum(rate(http_requests_total{job="sample-app"}[1m])) > 100
+        for: 30s
+        labels:
+          severity: warning
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "High request rate detected"
+          description: "Request rate is {{ $value | humanize }} req/s"
+          runbook_url: "https://docs.example.com/runbooks/high-traffic"
+
+      # -------------------------------------------------------------------------
+      # Crash Loop Alert (frequent restarts indicated by start time)
+      # -------------------------------------------------------------------------
+      - alert: CrashLoopDetected
+        expr: |
+          changes(process_start_time_seconds{job="sample-app"}[10m]) > 2
+        for: 30s
+        labels:
+          severity: critical
+          service: sample-app
+          namespace: demo
+          team: platform
+        annotations:
+          summary: "Crash loop detected in sample-app"
+          description: "Application has restarted {{ $value }} times in 10 minutes"
+          runbook_url: "https://docs.example.com/runbooks/crash-loop"
+
+  # ===========================================================================
+  # Infrastructure Alerts
+  # ===========================================================================
+  - name: infrastructure-alerts
+    interval: 30s
+    rules:
+      # -------------------------------------------------------------------------
+      # Prometheus Target Down
+      # -------------------------------------------------------------------------
+      - alert: PrometheusTargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Prometheus target {{ $labels.job }} is down"
+          description: "Target {{ $labels.instance }} has been unreachable for more than 1 minute"
+
+      # -------------------------------------------------------------------------
+      # AlertManager Down
+      # -------------------------------------------------------------------------
+      - alert: AlertManagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "AlertManager is down"
+          description: "AlertManager has been unreachable - alerts may not be routed correctly"
+
+      # -------------------------------------------------------------------------
+      # Loki Down
+      # -------------------------------------------------------------------------
+      - alert: LokiDown
+        expr: up{job="loki"} == 0
+        for: 30s
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Loki is down"
+          description: "Log aggregation service is unavailable"
+
+  # ===========================================================================
+  # AI Agent Alerts
+  # ===========================================================================
+  - name: ai-agent-alerts
+    interval: 30s
+    rules:
+      # -------------------------------------------------------------------------
+      # AI Agent Down
+      # -------------------------------------------------------------------------
+      - alert: AIAgentDown
+        expr: up{job="ai-incident-agent"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "AI Incident Agent is down"
+          description: "The AI incident agent is unavailable - automated incident response is disabled"
+
+      # -------------------------------------------------------------------------
+      # AI Agent High Processing Time
+      # -------------------------------------------------------------------------
+      - alert: AIAgentSlowProcessing
+        expr: |
+          histogram_quantile(0.95, sum(rate(incident_processing_duration_seconds_bucket{job="ai-incident-agent"}[5m])) by (le)) > 30
+        for: 1m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "AI Agent processing incidents slowly"
+          description: "P95 incident processing time is {{ $value | humanizeDuration }}"

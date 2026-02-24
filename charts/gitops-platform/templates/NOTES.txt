@@ -1,0 +1,77 @@
+Thank you for installing {{ .Chart.Name }}!
+
+Your release is named: {{ .Release.Name }}
+Namespace: {{ .Release.Namespace }}
+
+=============================================================================
+COMPONENTS INSTALLED
+=============================================================================
+
+{{- if .Values.aiIncidentAgent.enabled }}
+AI Incident Agent:
+  Service: {{ include "gitops-platform.componentName" (dict "root" . "component" "ai-incident-agent") }}
+  Port: {{ .Values.aiIncidentAgent.service.port }}
+{{- end }}
+
+{{- if .Values.incidentDashboard.enabled }}
+Incident Dashboard:
+  Service: {{ include "gitops-platform.componentName" (dict "root" . "component" "incident-dashboard") }}
+  Port: {{ .Values.incidentDashboard.service.port }}
+{{- end }}
+
+{{- if .Values.apiGateway.enabled }}
+API Gateway:
+  Service: {{ include "gitops-platform.componentName" (dict "root" . "component" "api-gateway") }}
+  Port: {{ .Values.apiGateway.service.port }}
+{{- end }}
+
+{{- if .Values.orderService.enabled }}
+Order Service:
+  Service: {{ include "gitops-platform.componentName" (dict "root" . "component" "order-service") }}
+  Port: {{ .Values.orderService.service.port }}
+{{- end }}
+
+{{- if .Values.notificationService.enabled }}
+Notification Service:
+  Service: {{ include "gitops-platform.componentName" (dict "root" . "component" "notification-service") }}
+  Port: {{ .Values.notificationService.service.port }}
+{{- end }}
+
+=============================================================================
+ACCESS
+=============================================================================
+
+{{- if .Values.ingress.enabled }}
+The application is accessible via Ingress:
+{{- range $host := .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else }}
+
+To access the services, you can port-forward:
+
+# AI Incident Agent
+kubectl port-forward svc/{{ include "gitops-platform.componentName" (dict "root" . "component" "ai-incident-agent") }} {{ .Values.aiIncidentAgent.service.port }}:{{ .Values.aiIncidentAgent.service.port }} -n {{ .Release.Namespace }}
+
+# Incident Dashboard
+kubectl port-forward svc/{{ include "gitops-platform.componentName" (dict "root" . "component" "incident-dashboard") }} {{ .Values.incidentDashboard.service.port }}:{{ .Values.incidentDashboard.service.port }} -n {{ .Release.Namespace }}
+
+# API Gateway
+kubectl port-forward svc/{{ include "gitops-platform.componentName" (dict "root" . "component" "api-gateway") }} {{ .Values.apiGateway.service.port }}:{{ .Values.apiGateway.service.port }} -n {{ .Release.Namespace }}
+{{- end }}
+
+=============================================================================
+DOCUMENTATION
+=============================================================================
+
+For more information, visit:
+  https://github.com/example/gitops-platform
+
+To get the status of your release:
+  helm status {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+To upgrade your release:
+  helm upgrade {{ .Release.Name }} gitops-platform/gitops-platform -n {{ .Release.Namespace }}
+
+To uninstall:
+  helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}

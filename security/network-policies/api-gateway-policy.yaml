@@ -1,0 +1,112 @@
+# API Gateway Network Policy
+# Controls traffic flow for the API Gateway service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-gateway-policy
+  labels:
+    app.kubernetes.io/name: api-gateway
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: gitops-platform
+    security.kubernetes.io/policy-type: application
+  annotations:
+    description: "Network policy for API Gateway - ingress controller entry point"
+    security.kubernetes.io/severity: "high"
+    policy.kubernetes.io/reason: "API Gateway is the public entry point, must be tightly controlled"
+spec:
+  podSelector:
+    matchLabels:
+      app: api-gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow ingress from NGINX Ingress Controller
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+    # Allow ingress from the same namespace (for health checks)
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    # Allow egress to Order Service
+    - to:
+        - podSelector:
+            matchLabels:
+              app: order-service
+      ports:
+        - protocol: TCP
+          port: 8001
+    # Allow egress to Notification Service
+    - to:
+        - podSelector:
+            matchLabels:
+              app: notification-service
+      ports:
+        - protocol: TCP
+          port: 8002
+    # Allow egress to DNS (kube-system)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow egress to external APIs (HTTPS)
+    # Using 0.0.0.0/0 for external API access - can be restricted to specific CIDRs
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              # Exclude private networks for security
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 80
+---
+# Alternative policy for specific external API CIDRs
+# Uncomment and customize as needed
+# apiVersion: networking.k8s.io/v1
+# kind: NetworkPolicy
+# metadata:
+#   name: api-gateway-external-apis
+#   labels:
+#     app.kubernetes.io/name: api-gateway
+#     app.kubernetes.io/component: network-policy
+#     app.kubernetes.io/part-of: gitops-platform
+# spec:
+#   podSelector:
+#     matchLabels:
+#       app: api-gateway
+#   policyTypes:
+#     - Egress
+#   egress:
+#     # Example: Allow access to specific external API providers
+#     - to:
+#         - ipBlock:
+#             cidr: 104.16.0.0/12  # Cloudflare
+#         - ipBlock:
+#             cidr: 151.101.0.0/16  # Fastly
+#       ports:
+#         - protocol: TCP
+#           port: 443

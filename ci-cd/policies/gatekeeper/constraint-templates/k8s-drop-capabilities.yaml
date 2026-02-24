@@ -1,0 +1,75 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sdropcapabilities
+  annotations:
+    description: Requires containers to drop specific capabilities
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sDropCapabilities
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            requiredDropCapabilities:
+              type: array
+              description: List of capabilities that must be dropped (e.g., ALL, NET_RAW)
+              items:
+                type: string
+            exemptImages:
+              type: array
+              description: List of images exempt from this policy
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sdropcapabilities
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          not is_exempt(container)
+          required := input.parameters.requiredDropCapabilities[_]
+          not has_dropped_capability(container, required)
+          msg := sprintf("Container '%v' in %v/%v must drop capability '%v'", [container.name, input.review.object.kind, input.review.object.metadata.name, required])
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.ephemeralContainers[_]
+        }
+
+        has_dropped_capability(container, cap) {
+          dropped := container.securityContext.capabilities.drop[_]
+          upper(dropped) == upper(cap)
+        }
+
+        # If ALL is dropped, all specific capabilities are considered dropped
+        has_dropped_capability(container, cap) {
+          dropped := container.securityContext.capabilities.drop[_]
+          upper(dropped) == "ALL"
+        }
+
+        is_exempt(container) {
+          exempt_images := object.get(input.parameters, "exemptImages", [])
+          img := container.image
+          exemption := exempt_images[_]
+          startswith(img, exemption)
+        }

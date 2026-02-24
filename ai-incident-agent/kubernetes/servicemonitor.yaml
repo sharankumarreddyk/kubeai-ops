@@ -1,0 +1,240 @@
+---
+# AI Incident Agent ServiceMonitor
+# Prometheus Operator custom resource for scraping agent metrics
+
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ai-incident-agent
+  namespace: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/instance: ai-incident-agent
+    app.kubernetes.io/version: "1.0.0"
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/managed-by: argocd
+    # Label for Prometheus to discover this ServiceMonitor
+    release: prometheus
+    prometheus: main
+  annotations:
+    description: "ServiceMonitor for AI Incident Agent metrics"
+spec:
+  # Job label for the metrics
+  jobLabel: ai-incident-agent
+
+  # Selector for the Service to monitor
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ai-incident-agent
+      app.kubernetes.io/instance: ai-incident-agent
+
+  # Namespace selector
+  namespaceSelector:
+    matchNames:
+      - ai-incident-agent
+
+  # Endpoints to scrape
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      honorLabels: true
+      # Relabeling configuration
+      relabelings:
+        # Add namespace label
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+        # Add pod label
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        # Add service label
+        - sourceLabels: [__meta_kubernetes_service_name]
+          targetLabel: service
+        # Add node label
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+      # Metric relabeling
+      metricRelabelings:
+        # Drop high-cardinality metrics if needed
+        - sourceLabels: [__name__]
+          regex: "go_gc_.*"
+          action: drop
+        # Add environment label
+        - targetLabel: environment
+          replacement: "production"
+
+  # Target labels from the Service
+  targetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+---
+# PrometheusRule for alerting
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ai-incident-agent-alerts
+  namespace: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/instance: ai-incident-agent
+    app.kubernetes.io/component: alerting
+    app.kubernetes.io/part-of: gitops-platform
+    # Label for Prometheus to discover this PrometheusRule
+    release: prometheus
+    prometheus: main
+spec:
+  groups:
+    - name: ai-incident-agent.rules
+      interval: 30s
+      rules:
+        # Alert: Agent is down
+        - alert: AIIncidentAgentDown
+          expr: up{job="ai-incident-agent"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: "AI Incident Agent is down"
+            description: "AI Incident Agent has been down for more than 5 minutes."
+            runbook_url: "https://runbooks.example.com/ai-incident-agent-down"
+
+        # Alert: High error rate
+        - alert: AIIncidentAgentHighErrorRate
+          expr: |
+            sum(rate(ai_agent_requests_total{status="error"}[5m]))
+            /
+            sum(rate(ai_agent_requests_total[5m])) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "AI Incident Agent has high error rate"
+            description: "AI Incident Agent error rate is above 10% for the last 5 minutes."
+
+        # Alert: High latency
+        - alert: AIIncidentAgentHighLatency
+          expr: |
+            histogram_quantile(0.99,
+              sum(rate(ai_agent_request_duration_seconds_bucket[5m])) by (le)
+            ) > 5
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "AI Incident Agent has high latency"
+            description: "AI Incident Agent P99 latency is above 5 seconds."
+
+        # Alert: Analysis failures
+        - alert: AIIncidentAgentAnalysisFailures
+          expr: |
+            sum(rate(ai_agent_analysis_failures_total[15m])) > 5
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "AI Incident Agent analysis failures"
+            description: "AI Incident Agent has more than 5 analysis failures in the last 15 minutes."
+
+        # Alert: Remediation failures
+        - alert: AIIncidentAgentRemediationFailures
+          expr: |
+            sum(rate(ai_agent_remediation_failures_total[15m])) > 3
+          for: 10m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: "AI Incident Agent remediation failures"
+            description: "AI Incident Agent has more than 3 remediation failures in the last 15 minutes."
+
+        # Alert: Claude API errors
+        - alert: AIIncidentAgentClaudeAPIErrors
+          expr: |
+            sum(rate(ai_agent_claude_api_errors_total[5m])) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "Claude API errors detected"
+            description: "AI Incident Agent is experiencing Claude API errors."
+
+        # Alert: High memory usage
+        - alert: AIIncidentAgentHighMemory
+          expr: |
+            container_memory_working_set_bytes{
+              namespace="ai-incident-agent",
+              container="ai-agent"
+            } / container_spec_memory_limit_bytes > 0.9
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "AI Incident Agent high memory usage"
+            description: "AI Incident Agent memory usage is above 90%."
+
+        # Alert: Pod restarts
+        - alert: AIIncidentAgentPodRestarts
+          expr: |
+            increase(kube_pod_container_status_restarts_total{
+              namespace="ai-incident-agent",
+              container="ai-agent"
+            }[1h]) > 3
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "AI Incident Agent pod restarts"
+            description: "AI Incident Agent has restarted more than 3 times in the last hour."
+
+    - name: ai-incident-agent.slo
+      interval: 30s
+      rules:
+        # SLO: Availability
+        - record: ai_agent:availability:ratio_rate5m
+          expr: |
+            sum(rate(ai_agent_requests_total{status="success"}[5m]))
+            /
+            sum(rate(ai_agent_requests_total[5m]))
+
+        # SLO: Latency
+        - record: ai_agent:latency:p99_5m
+          expr: |
+            histogram_quantile(0.99,
+              sum(rate(ai_agent_request_duration_seconds_bucket[5m])) by (le)
+            )
+
+        # SLO: Error budget burn rate
+        - record: ai_agent:error_budget:burn_rate_1h
+          expr: |
+            (1 - ai_agent:availability:ratio_rate5m) / (1 - 0.999)
+---
+# PodMonitor for additional pod-level metrics (optional)
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ai-incident-agent-pods
+  namespace: ai-incident-agent
+  labels:
+    app.kubernetes.io/name: ai-incident-agent
+    app.kubernetes.io/component: monitoring
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ai-incident-agent
+  namespaceSelector:
+    matchNames:
+      - ai-incident-agent
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s

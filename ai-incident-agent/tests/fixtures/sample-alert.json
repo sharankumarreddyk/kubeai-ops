@@ -1,0 +1,62 @@
+{
+  "receiver": "ai-incident-agent",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "HighCPUUsage",
+        "severity": "critical",
+        "service": "api-gateway",
+        "namespace": "production",
+        "pod": "api-gateway-7d8f9c5b6-abc12",
+        "instance": "10.0.1.15:8080"
+      },
+      "annotations": {
+        "summary": "High CPU usage detected on api-gateway",
+        "description": "CPU usage has been above 90% for more than 5 minutes on pod api-gateway-7d8f9c5b6-abc12",
+        "runbook_url": "https://runbooks.example.com/alerts/high-cpu",
+        "dashboard_url": "https://grafana.example.com/d/cpu-usage?var-pod=api-gateway-7d8f9c5b6-abc12"
+      },
+      "startsAt": "2024-01-15T10:30:00.000Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus:9090/graph?g0.expr=container_cpu_usage_seconds_total%7Bnamespace%3D%22production%22%7D+%3E+0.9",
+      "fingerprint": "abc123def456789"
+    },
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "HighMemoryUsage",
+        "severity": "warning",
+        "service": "api-gateway",
+        "namespace": "production",
+        "pod": "api-gateway-7d8f9c5b6-abc12",
+        "instance": "10.0.1.15:8080"
+      },
+      "annotations": {
+        "summary": "High memory usage detected on api-gateway",
+        "description": "Memory usage has been above 85% for more than 10 minutes",
+        "runbook_url": "https://runbooks.example.com/alerts/high-memory"
+      },
+      "startsAt": "2024-01-15T10:25:00.000Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus:9090/graph?g0.expr=container_memory_usage_bytes",
+      "fingerprint": "xyz789abc123456"
+    }
+  ],
+  "groupLabels": {
+    "alertname": "HighCPUUsage",
+    "service": "api-gateway"
+  },
+  "commonLabels": {
+    "service": "api-gateway",
+    "namespace": "production"
+  },
+  "commonAnnotations": {
+    "team": "platform"
+  },
+  "externalURL": "http://alertmanager:9093",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"HighCPUUsage\", service=\"api-gateway\"}",
+  "truncatedAlerts": 0
+}

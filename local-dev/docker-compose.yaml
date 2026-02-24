@@ -1,0 +1,167 @@
+# Full local development stack
+# Includes databases, caching, AWS emulation, and observability
+version: "3.8"
+
+services:
+  # PostgreSQL Database
+  postgres:
+    container_name: gitops-postgres
+    image: postgres:15-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: gitops
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d gitops"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+  # Redis Cache
+  redis:
+    container_name: gitops-redis
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+  # LocalStack (AWS Services Emulation)
+  localstack:
+    container_name: gitops-localstack
+    image: localstack/localstack:latest
+    ports:
+      - "4566:4566"
+      - "4510-4559:4510-4559"
+    environment:
+      - SERVICES=s3,secretsmanager,sqs,sns,ses,iam
+      - DEBUG=${DEBUG:-0}
+      - DATA_DIR=/var/lib/localstack/data
+      - LAMBDA_EXECUTOR=local
+      - DEFAULT_REGION=us-east-1
+      - EDGE_PORT=4566
+      - LOCALSTACK_HOST=localhost
+      - PERSISTENCE=1
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    volumes:
+      - localstack-data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+  # Prometheus (Metrics Collection)
+  prometheus:
+    container_name: gitops-prometheus
+    image: prom/prometheus:v2.47.0
+    ports:
+      - "9090:9090"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=7d'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+  # Grafana (Visualization)
+  grafana:
+    container_name: gitops-grafana
+    image: grafana/grafana:10.1.0
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=http://localhost:3000
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-simple-json-datasource
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+  # Local Docker Registry (for Kind)
+  registry:
+    container_name: kind-registry
+    image: registry:2
+    ports:
+      - "5001:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+    networks:
+      - gitops-local
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+    driver: local
+    name: gitops-postgres-data
+  redis-data:
+    driver: local
+    name: gitops-redis-data
+  localstack-data:
+    driver: local
+    name: gitops-localstack-data
+  prometheus-data:
+    driver: local
+    name: gitops-prometheus-data
+  grafana-data:
+    driver: local
+    name: gitops-grafana-data
+  registry-data:
+    driver: local
+    name: gitops-registry-data
+
+networks:
+  gitops-local:
+    name: gitops-local
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

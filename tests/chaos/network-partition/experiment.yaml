@@ -1,0 +1,355 @@
+---
+# LitmusChaos Network Partition Experiment
+# Target: order-service to database communication
+# Purpose: Validate circuit breaker and graceful failure handling
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: order-service-network-partition
+  namespace: order-service
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: network-partition
+    chaos.litmus.io/experiment: pod-network-partition
+spec:
+  # Application specification
+  appinfo:
+    appns: order-service
+    applabel: "app=order-service"
+    appkind: deployment
+
+  # Chaos service account
+  chaosServiceAccount: litmus-admin
+
+  # Monitoring enabled
+  monitoring: true
+
+  # Job cleanup policy
+  jobCleanUpPolicy: retain
+
+  # Annotation check
+  annotationCheck: "false"
+
+  # Engine state
+  engineState: active
+
+  # Experiment list
+  experiments:
+    - name: pod-network-partition
+      spec:
+        # Probe configuration for validation
+        probe:
+          # Circuit breaker probe - verify circuit opens
+          - name: "circuit-breaker-open"
+            type: "promProbe"
+            mode: "Continuous"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "circuit_breaker_state{service='order-service',dependency='database'}"
+              comparator:
+                type: "float"
+                criteria: ">="
+                value: "1"  # 0=closed, 1=open, 2=half-open
+            runProperties:
+              probeTimeout: 10s
+              interval: 10s
+              retry: 12
+              initialDelaySeconds: 30
+              stopOnFailure: false
+
+          # Fallback response probe - verify graceful degradation
+          - name: "graceful-fallback"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://order-service.order-service.svc.cluster.local:8080/api/v1/orders"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "!="
+                  responseCode: "500"  # Should not return 500
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 3
+              probePollingInterval: 5s
+              initialDelaySeconds: 10
+              stopOnFailure: false
+
+          # Health endpoint still responds
+          - name: "service-health-maintained"
+            type: "httpProbe"
+            mode: "Continuous"
+            httpProbe/inputs:
+              url: "http://order-service.order-service.svc.cluster.local:8080/health"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 5
+              probePollingInterval: 5s
+              initialDelaySeconds: 0
+              stopOnFailure: false
+
+          # Database connection errors expected
+          - name: "db-error-metrics"
+            type: "promProbe"
+            mode: "Continuous"
+            promProbe/inputs:
+              endpoint: "http://prometheus.monitoring.svc.cluster.local:9090"
+              query: "increase(database_connection_errors_total{service='order-service'}[1m])"
+              comparator:
+                type: "float"
+                criteria: ">="
+                value: "1"  # Errors should occur during partition
+            runProperties:
+              probeTimeout: 10s
+              interval: 30s
+              retry: 3
+              initialDelaySeconds: 30
+              stopOnFailure: false
+
+          # Recovery probe - verify reconnection after partition
+          - name: "recovery-check"
+            type: "httpProbe"
+            mode: "EOT"
+            httpProbe/inputs:
+              url: "http://order-service.order-service.svc.cluster.local:8080/api/v1/orders/health-check"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: "=="
+                  responseCode: "200"
+            runProperties:
+              probeTimeout: 60s
+              interval: 10s
+              retry: 6
+              probePollingInterval: 5s
+              initialDelaySeconds: 30
+              stopOnFailure: true
+
+        # Component specification
+        components:
+          env:
+            # Target container
+            - name: TARGET_CONTAINER
+              value: "order-service"
+
+            # Total chaos duration (2 minutes)
+            - name: TOTAL_CHAOS_DURATION
+              value: "120"
+
+            # Number of pods to target
+            - name: PODS_AFFECTED_PERC
+              value: "100"
+
+            # Network partition type
+            - name: NETWORK_INTERFACE
+              value: "eth0"
+
+            # Destination IPs to block (database service)
+            - name: DESTINATION_IPS
+              value: ""  # Will be resolved from DESTINATION_HOSTS
+
+            # Destination hosts to block
+            - name: DESTINATION_HOSTS
+              value: "postgres.database.svc.cluster.local,postgres-primary.database.svc.cluster.local"
+
+            # Destination ports to block
+            - name: DESTINATION_PORTS
+              value: "5432"
+
+            # Network policy action (partition, loss, corruption, latency)
+            - name: NETWORK_PACKET_LOSS_PERCENTAGE
+              value: "100"  # 100% packet loss = full partition
+
+            # Ramp time
+            - name: RAMP_TIME
+              value: "5"
+
+            # Container runtime
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+
+            # Socket path
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"
+
+            # TC (Traffic Control) image
+            - name: TC_IMAGE
+              value: "gaiadocker/iproute2"
+
+          # Resource requirements
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "100Mi"
+            limits:
+              cpu: "500m"
+              memory: "500Mi"
+
+          # Security context - requires NET_ADMIN
+          securityContext:
+            runAsUser: 0
+            privileged: true
+            capabilities:
+              add:
+                - NET_ADMIN
+                - SYS_ADMIN
+
+          # Status check timeout
+          statusCheckTimeouts:
+            delay: 2
+            timeout: 240
+
+          # Node selector
+          nodeSelector: {}
+
+          # Tolerations
+          tolerations: []
+
+---
+# Alternative: Network Loss Experiment (for partial partition)
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: order-service-network-loss
+  namespace: order-service
+  labels:
+    app.kubernetes.io/name: chaos-experiment
+    app.kubernetes.io/component: network-loss
+    chaos.litmus.io/experiment: pod-network-loss
+spec:
+  appinfo:
+    appns: order-service
+    applabel: "app=order-service"
+    appkind: deployment
+  chaosServiceAccount: litmus-admin
+  monitoring: true
+  jobCleanUpPolicy: retain
+  annotationCheck: "false"
+  engineState: stopped  # Disabled by default - enable if needed
+  experiments:
+    - name: pod-network-loss
+      spec:
+        components:
+          env:
+            - name: TARGET_CONTAINER
+              value: "order-service"
+            - name: TOTAL_CHAOS_DURATION
+              value: "120"
+            - name: NETWORK_INTERFACE
+              value: "eth0"
+            - name: DESTINATION_HOSTS
+              value: "postgres.database.svc.cluster.local"
+            - name: NETWORK_PACKET_LOSS_PERCENTAGE
+              value: "50"  # 50% packet loss for partial degradation
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"
+
+---
+# RBAC for network partition experiment
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: network-partition-sa
+  namespace: order-service
+  labels:
+    name: network-partition-sa
+    app.kubernetes.io/part-of: litmus
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: network-partition-role
+  namespace: order-service
+  labels:
+    name: network-partition-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["pods/exec", "pods/log"]
+    verbs: ["create", "get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["services", "endpoints"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "deletecollection"]
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "create", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: network-partition-role-binding
+  namespace: order-service
+  labels:
+    name: network-partition-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: network-partition-role
+subjects:
+  - kind: ServiceAccount
+    name: network-partition-sa
+    namespace: order-service
+
+---
+# ClusterRole for network chaos
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: network-partition-cluster-role
+  labels:
+    name: network-partition-cluster-role
+    app.kubernetes.io/part-of: litmus
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "endpoints"]
+    verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: network-partition-cluster-role-binding
+  labels:
+    name: network-partition-cluster-role-binding
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: network-partition-cluster-role
+subjects:
+  - kind: ServiceAccount
+    name: network-partition-sa
+    namespace: order-service

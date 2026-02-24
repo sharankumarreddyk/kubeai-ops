@@ -1,0 +1,462 @@
+---
+# LitmusChaos Installation Manifest
+# Version: 3.0+
+# This file installs the LitmusChaos operator and required components
+---
+# Namespace for LitmusChaos
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: litmus
+  labels:
+    app.kubernetes.io/name: litmus
+    app.kubernetes.io/part-of: litmus
+
+---
+# Service Account for Litmus Operator
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: litmus-admin
+  namespace: litmus
+  labels:
+    app.kubernetes.io/name: litmus-admin
+    app.kubernetes.io/part-of: litmus
+
+---
+# Cluster Role for Litmus Operator
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: litmus-admin
+  labels:
+    app.kubernetes.io/name: litmus-admin
+    app.kubernetes.io/part-of: litmus
+rules:
+  # Core resources
+  - apiGroups: [""]
+    resources: ["pods", "pods/exec", "pods/log", "pods/eviction"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes/eviction"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "endpoints"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list"]
+
+  # Apps resources
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch", "update", "patch", "delete", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "update", "patch"]
+
+  # Batch resources
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+
+  # Networking
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies", "ingresses"]
+    verbs: ["create", "delete", "get", "list", "patch", "update"]
+
+  # Policy
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["podsecuritypolicies"]
+    verbs: ["use"]
+    resourceNames: ["litmus"]
+
+  # Autoscaling
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch"]
+
+  # RBAC
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list", "create", "delete", "update", "patch"]
+
+  # Litmus CRDs
+  - apiGroups: ["litmuschaos.io"]
+    resources: ["*"]
+    verbs: ["*"]
+
+  # Argo workflows (if using Argo-based chaos)
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows", "workflowtemplates", "cronworkflows"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+
+---
+# Cluster Role Binding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: litmus-admin
+  labels:
+    app.kubernetes.io/name: litmus-admin
+    app.kubernetes.io/part-of: litmus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: litmus-admin
+subjects:
+  - kind: ServiceAccount
+    name: litmus-admin
+    namespace: litmus
+
+---
+# LitmusChaos CRDs
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: chaosengines.litmuschaos.io
+  labels:
+    app.kubernetes.io/name: litmus
+    app.kubernetes.io/part-of: litmus
+spec:
+  group: litmuschaos.io
+  names:
+    kind: ChaosEngine
+    listKind: ChaosEngineList
+    plural: chaosengines
+    singular: chaosengine
+    shortNames:
+      - ce
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Status
+          type: string
+          jsonPath: .status.engineStatus
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: chaosexperiments.litmuschaos.io
+  labels:
+    app.kubernetes.io/name: litmus
+    app.kubernetes.io/part-of: litmus
+spec:
+  group: litmuschaos.io
+  names:
+    kind: ChaosExperiment
+    listKind: ChaosExperimentList
+    plural: chaosexperiments
+    singular: chaosexperiment
+    shortNames:
+      - exp
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: chaosresults.litmuschaos.io
+  labels:
+    app.kubernetes.io/name: litmus
+    app.kubernetes.io/part-of: litmus
+spec:
+  group: litmuschaos.io
+  names:
+    kind: ChaosResult
+    listKind: ChaosResultList
+    plural: chaosresults
+    singular: chaosresult
+    shortNames:
+      - cr
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Verdict
+          type: string
+          jsonPath: .status.experimentStatus.verdict
+        - name: Phase
+          type: string
+          jsonPath: .status.experimentStatus.phase
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+
+---
+# Chaos Operator Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-operator
+  namespace: litmus
+  labels:
+    app: chaos-operator
+    app.kubernetes.io/name: chaos-operator
+    app.kubernetes.io/part-of: litmus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chaos-operator
+  template:
+    metadata:
+      labels:
+        app: chaos-operator
+        app.kubernetes.io/name: chaos-operator
+        app.kubernetes.io/part-of: litmus
+    spec:
+      serviceAccountName: litmus-admin
+      containers:
+        - name: chaos-operator
+          image: litmuschaos/chaos-operator:3.0.0
+          imagePullPolicy: Always
+          command:
+            - chaos-operator
+          args:
+            - -leader-elect=true
+          env:
+            - name: WATCH_NAMESPACE
+              value: ""  # Watch all namespaces
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OPERATOR_NAME
+              value: "chaos-operator"
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+
+---
+# Chaos Runner Service Account (used by experiments)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: chaos-runner
+  namespace: litmus
+  labels:
+    app.kubernetes.io/name: chaos-runner
+    app.kubernetes.io/part-of: litmus
+
+---
+# Chaos Exporter (for Prometheus metrics)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-exporter
+  namespace: litmus
+  labels:
+    app: chaos-exporter
+    app.kubernetes.io/name: chaos-exporter
+    app.kubernetes.io/part-of: litmus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chaos-exporter
+  template:
+    metadata:
+      labels:
+        app: chaos-exporter
+        app.kubernetes.io/name: chaos-exporter
+        app.kubernetes.io/part-of: litmus
+    spec:
+      serviceAccountName: litmus-admin
+      containers:
+        - name: chaos-exporter
+          image: litmuschaos/chaos-exporter:3.0.0
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: metrics
+          env:
+            - name: WATCH_NAMESPACE
+              value: ""  # Watch all namespaces
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+
+---
+# Chaos Exporter Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: chaos-exporter
+  namespace: litmus
+  labels:
+    app: chaos-exporter
+    app.kubernetes.io/name: chaos-exporter
+    app.kubernetes.io/part-of: litmus
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      name: metrics
+  selector:
+    app: chaos-exporter
+
+---
+# ServiceMonitor for Prometheus (if Prometheus Operator is installed)
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: chaos-exporter
+  namespace: litmus
+  labels:
+    app: chaos-exporter
+    app.kubernetes.io/name: chaos-exporter
+    app.kubernetes.io/part-of: litmus
+spec:
+  selector:
+    matchLabels:
+      app: chaos-exporter
+  namespaceSelector:
+    matchNames:
+      - litmus
+  endpoints:
+    - port: metrics
+      interval: 30s
+      path: /metrics
+
+---
+# Network Policy for Litmus namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: litmus-network-policy
+  namespace: litmus
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+  egress:
+    - to:
+        - namespaceSelector: {}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+
+---
+# PodSecurityPolicy (for clusters that enforce PSP)
+apiVersion: policy/v1beta1
+kind: PodSecurityPolicy
+metadata:
+  name: litmus
+  labels:
+    app.kubernetes.io/name: litmus
+    app.kubernetes.io/part-of: litmus
+spec:
+  privileged: true
+  allowPrivilegeEscalation: true
+  allowedCapabilities:
+    - NET_ADMIN
+    - SYS_ADMIN
+    - SYS_PTRACE
+  volumes:
+    - "*"
+  hostNetwork: true
+  hostPorts:
+    - min: 0
+      max: 65535
+  hostIPC: true
+  hostPID: true
+  runAsUser:
+    rule: RunAsAny
+  seLinux:
+    rule: RunAsAny
+  supplementalGroups:
+    rule: RunAsAny
+  fsGroup:
+    rule: RunAsAny

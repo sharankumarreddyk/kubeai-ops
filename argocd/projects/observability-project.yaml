@@ -1,0 +1,128 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: observability
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: project
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: Observability stack (Prometheus, Grafana, Loki, etc.)
+
+  # Source repositories
+  sourceRepos:
+    - https://github.com/sharankumarreddyk/kubeai-ops.git
+    - https://prometheus-community.github.io/helm-charts
+    - https://grafana.github.io/helm-charts
+    - https://charts.helm.sh/stable
+    - https://open-telemetry.github.io/opentelemetry-helm-charts
+
+  # Destination clusters and namespaces
+  destinations:
+    - namespace: monitoring
+      server: https://kubernetes.default.svc
+    - namespace: logging
+      server: https://kubernetes.default.svc
+    - namespace: tracing
+      server: https://kubernetes.default.svc
+    - namespace: observability
+      server: https://kubernetes.default.svc
+    - namespace: prometheus
+      server: https://kubernetes.default.svc
+    - namespace: grafana
+      server: https://kubernetes.default.svc
+    - namespace: loki
+      server: https://kubernetes.default.svc
+
+  # Cluster-scoped resources allowed
+  clusterResourceWhitelist:
+    - group: ''
+      kind: Namespace
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+    - group: monitoring.coreos.com
+      kind: '*'
+
+  # Namespace-scoped resources allowed
+  namespaceResourceWhitelist:
+    - group: ''
+      kind: '*'
+    - group: apps
+      kind: '*'
+    - group: batch
+      kind: '*'
+    - group: networking.k8s.io
+      kind: '*'
+    - group: policy
+      kind: '*'
+    - group: autoscaling
+      kind: '*'
+    - group: monitoring.coreos.com
+      kind: '*'
+    - group: loki.grafana.com
+      kind: '*'
+    - group: integreatly.org
+      kind: '*'
+
+  # Roles
+  roles:
+    - name: admin
+      description: Observability admin - full access
+      policies:
+        - p, proj:observability:admin, applications, *, observability/*, allow
+        - p, proj:observability:admin, logs, get, observability/*, allow
+        - p, proj:observability:admin, exec, create, observability/*, allow
+      groups:
+        - sharankumarreddyk:sre
+        - sharankumarreddyk:observability-admins
+
+    - name: operator
+      description: Operator access - can configure and sync observability stack
+      policies:
+        - p, proj:observability:operator, applications, get, observability/*, allow
+        - p, proj:observability:operator, applications, sync, observability/*, allow
+        - p, proj:observability:operator, applications, action/*, observability/*, allow
+        - p, proj:observability:operator, logs, get, observability/*, allow
+      groups:
+        - sharankumarreddyk:platform-engineers
+
+    - name: readonly
+      description: Read-only access to observability project
+      policies:
+        - p, proj:observability:readonly, applications, get, observability/*, allow
+        - p, proj:observability:readonly, logs, get, observability/*, allow
+      groups:
+        - sharankumarreddyk:developers
+        - sharankumarreddyk:viewers
+
+  # Sync windows
+  syncWindows:
+    - kind: allow
+      schedule: '0 4 * * *'
+      duration: 4h
+      applications:
+        - '*'
+      manualSync: true
+
+  # Orphaned resources monitoring
+  orphanedResources:
+    warn: true
+    ignore:
+      - group: ''
+        kind: ConfigMap
+        name: kube-root-ca.crt
+      - group: ''
+        kind: Secret
+        name: '*-token-*'

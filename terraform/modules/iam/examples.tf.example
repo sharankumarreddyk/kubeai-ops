@@ -1,0 +1,403 @@
+################################################################################
+# IAM Module - Example Usage
+# Rename this file to remove .example extension to use
+################################################################################
+
+# Example 1: Single IRSA role for a specific service account
+module "app_irsa_role" {
+  source = "../modules/iam"
+
+  create_irsa_role  = true
+  role_name         = "my-app-irsa-role"
+  role_description  = "IRSA role for my-app service"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  namespace            = "my-app"
+  service_account_name = "my-app-sa"
+
+  policy_arns = [
+    "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
+  ]
+
+  environment = "production"
+  tags = {
+    Project = "MyApp"
+    Team    = "Platform"
+  }
+}
+
+# Example 2: IRSA role with inline policy
+module "app_irsa_with_inline" {
+  source = "../modules/iam"
+
+  create_irsa_role  = true
+  role_name         = "my-app-custom-irsa"
+  role_description  = "IRSA role with custom permissions"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  namespace            = "my-app"
+  service_account_name = "my-app-sa"
+
+  inline_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject"
+        ]
+        Resource = [
+          "arn:aws:s3:::my-bucket/*"
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:GetSecretValue"
+        ]
+        Resource = [
+          "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-app/*"
+        ]
+      }
+    ]
+  })
+
+  environment = "production"
+  tags = {
+    Project = "MyApp"
+  }
+}
+
+# Example 3: Multiple IRSA roles using for_each pattern
+module "multiple_irsa_roles" {
+  source = "../modules/iam"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  irsa_roles = {
+    app-backend = {
+      role_name            = "app-backend-irsa"
+      description          = "IRSA role for backend service"
+      namespace            = "backend"
+      service_account_name = "backend-sa"
+      policy_arns = [
+        "arn:aws:iam::aws:policy/AmazonDynamoDBReadOnlyAccess"
+      ]
+      inline_policy = jsonencode({
+        Version = "2012-10-17"
+        Statement = [
+          {
+            Effect = "Allow"
+            Action = ["sqs:*"]
+            Resource = ["arn:aws:sqs:us-west-2:123456789012:backend-queue"]
+          }
+        ]
+      })
+    }
+
+    app-frontend = {
+      role_name            = "app-frontend-irsa"
+      description          = "IRSA role for frontend service"
+      namespace            = "frontend"
+      service_account_name = "frontend-sa"
+      policy_arns = [
+        "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"
+      ]
+    }
+
+    app-worker = {
+      role_name            = "app-worker-irsa"
+      description          = "IRSA role for worker service"
+      namespace            = "workers"
+      service_account_name = "worker-sa"
+      policy_arns = [
+        "arn:aws:iam::aws:policy/AmazonSQSFullAccess"
+      ]
+    }
+  }
+
+  environment = "production"
+  tags = {
+    Project = "MyApp"
+  }
+}
+
+# Example 4: GitHub Actions OIDC role (with existing provider)
+module "github_actions_role" {
+  source = "../modules/iam"
+
+  create_github_actions_role = true
+  github_actions_role_name   = "github-actions-deploy"
+
+  github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+  github_org               = "my-organization"
+  github_repo              = "my-repo"
+  github_branch_pattern    = "main"
+
+  github_actions_policy_arns = [
+    "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+  ]
+
+  github_actions_inline_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:GetAuthorizationToken",
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:BatchGetImage",
+          "ecr:PutImage",
+          "ecr:InitiateLayerUpload",
+          "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload"
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "eks:DescribeCluster",
+          "eks:ListClusters"
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+
+  environment = "production"
+  tags = {
+    Project = "MyApp"
+    CI      = "GitHubActions"
+  }
+}
+
+# Example 5: GitHub Actions role with new OIDC provider
+module "github_actions_with_provider" {
+  source = "../modules/iam"
+
+  create_github_actions_role  = true
+  create_github_oidc_provider = true
+
+  github_actions_role_name = "github-actions-terraform"
+  github_org               = "my-organization"
+  github_repo              = "infrastructure"
+
+  github_actions_policy_arns = [
+    "arn:aws:iam::aws:policy/PowerUserAccess"
+  ]
+
+  environment = "production"
+  tags = {
+    Project = "Infrastructure"
+    CI      = "GitHubActions"
+  }
+}
+
+# Example 6: Create service-specific policies
+module "app_policies" {
+  source = "../modules/iam"
+
+  policy_name_prefix = "my-app"
+
+  # S3 policies
+  create_s3_read_only_policy  = true
+  create_s3_read_write_policy = true
+  s3_bucket_arns = [
+    "arn:aws:s3:::my-app-data",
+    "arn:aws:s3:::my-app-data/*"
+  ]
+
+  # Secrets Manager policy
+  create_secrets_manager_policy = true
+  secrets_manager_arns = [
+    "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-app/*"
+  ]
+  kms_key_arns = [
+    "arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012"
+  ]
+
+  # SSM Parameter Store policy
+  create_ssm_parameter_policy = true
+  ssm_parameter_arns = [
+    "arn:aws:ssm:us-west-2:123456789012:parameter/my-app/*"
+  ]
+
+  # DynamoDB policy
+  create_dynamodb_policy = true
+  dynamodb_table_arns = [
+    "arn:aws:dynamodb:us-west-2:123456789012:table/my-app-*"
+  ]
+
+  # ECR policy
+  create_ecr_policy = true
+  ecr_repository_arns = [
+    "arn:aws:ecr:us-west-2:123456789012:repository/my-app/*"
+  ]
+
+  environment = "production"
+  tags = {
+    Project = "MyApp"
+  }
+}
+
+# Example 7: Using policy outputs with IRSA role
+module "policies" {
+  source = "../modules/iam"
+
+  policy_name_prefix = "my-app"
+
+  create_s3_read_write_policy    = true
+  create_secrets_manager_policy  = true
+
+  s3_bucket_arns = [
+    "arn:aws:s3:::my-app-bucket",
+    "arn:aws:s3:::my-app-bucket/*"
+  ]
+  secrets_manager_arns = [
+    "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-app/*"
+  ]
+
+  environment = "production"
+}
+
+module "app_role" {
+  source = "../modules/iam"
+
+  create_irsa_role  = true
+  role_name         = "my-app-role"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  namespace            = "my-app"
+  service_account_name = "my-app-sa"
+
+  policy_arns = [
+    module.policies.s3_read_write_policy_arn,
+    module.policies.secrets_manager_read_policy_arn
+  ]
+
+  environment = "production"
+}
+
+# Example 8: IRSA role for External Secrets Operator
+module "external_secrets_irsa" {
+  source = "../modules/iam"
+
+  create_irsa_role  = true
+  role_name         = "external-secrets-irsa"
+  role_description  = "IRSA role for External Secrets Operator"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  namespace            = "external-secrets"
+  service_account_name = "external-secrets-sa"
+
+  inline_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:GetResourcePolicy",
+          "secretsmanager:GetSecretValue",
+          "secretsmanager:DescribeSecret",
+          "secretsmanager:ListSecretVersionIds"
+        ]
+        Resource = [
+          "arn:aws:secretsmanager:*:123456789012:secret:*"
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ssm:GetParameter",
+          "ssm:GetParameters",
+          "ssm:GetParametersByPath"
+        ]
+        Resource = [
+          "arn:aws:ssm:*:123456789012:parameter/*"
+        ]
+      }
+    ]
+  })
+
+  environment = "production"
+  tags = {
+    Component = "ExternalSecrets"
+  }
+}
+
+# Example 9: IRSA role for AWS Load Balancer Controller
+module "aws_lb_controller_irsa" {
+  source = "../modules/iam"
+
+  create_irsa_role  = true
+  role_name         = "aws-load-balancer-controller-irsa"
+  role_description  = "IRSA role for AWS Load Balancer Controller"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  namespace            = "kube-system"
+  service_account_name = "aws-load-balancer-controller"
+
+  # Use the official AWS managed policy for the controller
+  policy_arns = [
+    "arn:aws:iam::123456789012:policy/AWSLoadBalancerControllerIAMPolicy"
+  ]
+
+  environment = "production"
+  tags = {
+    Component = "AWSLoadBalancerController"
+  }
+}
+
+# Example 10: IRSA role for Cluster Autoscaler
+module "cluster_autoscaler_irsa" {
+  source = "../modules/iam"
+
+  create_irsa_role  = true
+  role_name         = "cluster-autoscaler-irsa"
+  role_description  = "IRSA role for Cluster Autoscaler"
+
+  oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+  oidc_provider_url = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLED539D4633E53DE1B716D3041E"
+
+  namespace            = "kube-system"
+  service_account_name = "cluster-autoscaler"
+
+  inline_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "autoscaling:DescribeAutoScalingGroups",
+          "autoscaling:DescribeAutoScalingInstances",
+          "autoscaling:DescribeLaunchConfigurations",
+          "autoscaling:DescribeTags",
+          "autoscaling:SetDesiredCapacity",
+          "autoscaling:TerminateInstanceInAutoScalingGroup",
+          "ec2:DescribeLaunchTemplateVersions",
+          "ec2:DescribeInstanceTypes"
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+
+  environment = "production"
+  tags = {
+    Component = "ClusterAutoscaler"
+  }
+}

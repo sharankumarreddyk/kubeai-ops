@@ -1,0 +1,42 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: gatekeeper-policies
+  annotations:
+    description: OPA Gatekeeper policies for Kubernetes security and compliance
+
+# Resources are ordered: config first, then templates, then constraints
+# This ensures templates exist before constraints reference them
+resources:
+  # Configuration
+  - config/config.yaml
+  - config/sync.yaml
+
+  # ConstraintTemplates must be applied before Constraints
+  - constraint-templates/k8s-required-labels.yaml
+  - constraint-templates/k8s-container-limits.yaml
+  - constraint-templates/k8s-allowed-repos.yaml
+  - constraint-templates/k8s-block-latest-tag.yaml
+  - constraint-templates/k8s-block-privileged.yaml
+  - constraint-templates/k8s-required-probes.yaml
+  - constraint-templates/k8s-block-host-namespaces.yaml
+  - constraint-templates/k8s-read-only-root.yaml
+  - constraint-templates/k8s-drop-capabilities.yaml
+  - constraint-templates/k8s-block-nodeport.yaml
+
+  # Constraints reference the templates above
+  - constraints/require-labels.yaml
+  - constraints/require-limits.yaml
+  - constraints/allowed-repos.yaml
+  - constraints/block-latest.yaml
+  - constraints/block-privileged.yaml
+  - constraints/require-probes.yaml
+  - constraints/block-host-namespaces.yaml
+  - constraints/read-only-root.yaml
+  - constraints/drop-capabilities.yaml
+  - constraints/block-nodeport.yaml
+
+commonLabels:
+  app.kubernetes.io/part-of: gatekeeper
+  app.kubernetes.io/managed-by: kustomize

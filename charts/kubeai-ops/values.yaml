@@ -1,0 +1,515 @@
+# =============================================================================
+# KubeAI-Ops Helm Chart Values
+# =============================================================================
+# This file contains all configurable values for the KubeAI-Ops platform.
+# For production deployments, review and customize these values carefully.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Global Settings
+# -----------------------------------------------------------------------------
+global:
+  # -- Image pull secrets for private registries
+  imagePullSecrets: []
+  # -- Override the release name
+  nameOverride: ""
+  # -- Override the full release name
+  fullnameOverride: ""
+
+# -----------------------------------------------------------------------------
+# AI Agent Configuration
+# -----------------------------------------------------------------------------
+aiAgent:
+  # -- Enable the AI agent component
+  enabled: true
+
+  # Container image settings
+  image:
+    # -- AI agent image repository
+    repository: ghcr.io/sharankumarreddyk/ai-agent
+    # -- Image pull policy
+    pullPolicy: IfNotPresent
+    # -- Image tag (defaults to Chart appVersion)
+    tag: ""
+
+  # -- Number of AI agent replicas
+  replicaCount: 1
+
+  # Resource limits and requests
+  resources:
+    limits:
+      # -- CPU limit for AI agent
+      cpu: "2"
+      # -- Memory limit for AI agent
+      memory: 4Gi
+    requests:
+      # -- CPU request for AI agent
+      cpu: 500m
+      # -- Memory request for AI agent
+      memory: 1Gi
+
+  # AI/LLM Configuration
+  config:
+    # -- AI provider (openai, anthropic, azure-openai, ollama)
+    provider: openai
+    # -- Model to use for incident analysis
+    model: gpt-4-turbo-preview
+    # -- Maximum tokens for AI responses
+    maxTokens: 4096
+    # -- Temperature for AI responses (0.0-1.0)
+    temperature: 0.1
+    # -- Enable verbose logging for AI operations
+    debug: false
+    # -- Timeout for AI API calls in seconds
+    timeout: 120
+    # -- Maximum retries for failed AI calls
+    maxRetries: 3
+    # -- Cache AI responses (reduces API costs)
+    cacheEnabled: true
+    # -- Cache TTL in seconds
+    cacheTtl: 3600
+
+  # API Keys (use secrets in production)
+  apiKeys:
+    # -- Name of existing secret containing API keys
+    existingSecret: ""
+    # -- Key in secret for OpenAI API key
+    openaiKeyRef: "openai-api-key"
+    # -- Key in secret for Anthropic API key
+    anthropicKeyRef: "anthropic-api-key"
+    # -- OpenAI API key (use existingSecret in production)
+    openaiApiKey: ""
+    # -- Anthropic API key (use existingSecret in production)
+    anthropicApiKey: ""
+
+  # Kubernetes access for incident analysis
+  kubernetes:
+    # -- Enable Kubernetes API access
+    enabled: true
+    # -- Namespaces to monitor (empty = all namespaces)
+    namespaces: []
+    # -- Enable read access to secrets (use with caution)
+    secretsAccess: false
+    # -- Enable pod exec for diagnostics (use with caution)
+    execEnabled: false
+
+  # Pod configuration
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+
+  # -- Node selector for AI agent pods
+  nodeSelector: {}
+  # -- Tolerations for AI agent pods
+  tolerations: []
+  # -- Affinity rules for AI agent pods
+  affinity: {}
+
+  # Autoscaling configuration
+  autoscaling:
+    # -- Enable horizontal pod autoscaler
+    enabled: false
+    # -- Minimum replicas
+    minReplicas: 1
+    # -- Maximum replicas
+    maxReplicas: 5
+    # -- Target CPU utilization percentage
+    targetCPUUtilizationPercentage: 80
+    # -- Target memory utilization percentage
+    targetMemoryUtilizationPercentage: 80
+
+  # Service configuration
+  service:
+    # -- Service type
+    type: ClusterIP
+    # -- Service port
+    port: 8080
+    # -- Service annotations
+    annotations: {}
+
+  # Liveness and readiness probes
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+  readinessProbe:
+    httpGet:
+      path: /ready
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# -----------------------------------------------------------------------------
+# Dashboard Configuration
+# -----------------------------------------------------------------------------
+dashboard:
+  # -- Enable the dashboard component
+  enabled: true
+
+  # Container image settings
+  image:
+    # -- Dashboard image repository
+    repository: ghcr.io/sharankumarreddyk/dashboard
+    # -- Image pull policy
+    pullPolicy: IfNotPresent
+    # -- Image tag (defaults to Chart appVersion)
+    tag: ""
+
+  # -- Number of dashboard replicas
+  replicaCount: 2
+
+  # Resource limits and requests
+  resources:
+    limits:
+      # -- CPU limit for dashboard
+      cpu: 500m
+      # -- Memory limit for dashboard
+      memory: 512Mi
+    requests:
+      # -- CPU request for dashboard
+      cpu: 100m
+      # -- Memory request for dashboard
+      memory: 128Mi
+
+  # Dashboard configuration
+  config:
+    # -- API endpoint for AI agent
+    apiEndpoint: ""
+    # -- Refresh interval in seconds
+    refreshInterval: 30
+    # -- Enable dark mode by default
+    darkMode: true
+    # -- Maximum incidents to display
+    maxIncidents: 100
+
+  # Pod configuration
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+
+  # -- Node selector for dashboard pods
+  nodeSelector: {}
+  # -- Tolerations for dashboard pods
+  tolerations: []
+  # -- Affinity rules for dashboard pods
+  affinity: {}
+
+  # Autoscaling configuration
+  autoscaling:
+    # -- Enable horizontal pod autoscaler
+    enabled: false
+    # -- Minimum replicas
+    minReplicas: 2
+    # -- Maximum replicas
+    maxReplicas: 10
+    # -- Target CPU utilization percentage
+    targetCPUUtilizationPercentage: 80
+
+  # Service configuration
+  service:
+    # -- Service type
+    type: ClusterIP
+    # -- Service port
+    port: 3000
+    # -- Service annotations
+    annotations: {}
+
+  # Liveness and readiness probes
+  livenessProbe:
+    httpGet:
+      path: /
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+
+  readinessProbe:
+    httpGet:
+      path: /
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# -----------------------------------------------------------------------------
+# PostgreSQL Configuration
+# -----------------------------------------------------------------------------
+postgresql:
+  # -- Enable bundled PostgreSQL (disable for external database)
+  enabled: true
+
+  # External database configuration (when postgresql.enabled=false)
+  external:
+    # -- External PostgreSQL host
+    host: ""
+    # -- External PostgreSQL port
+    port: 5432
+    # -- External PostgreSQL database name
+    database: kubeai_ops
+    # -- External PostgreSQL username
+    username: kubeai_ops
+    # -- External PostgreSQL password (use existingSecret in production)
+    password: ""
+    # -- Name of existing secret containing database credentials
+    existingSecret: ""
+    # -- Key in secret for password
+    passwordKey: "postgresql-password"
+    # -- SSL mode for connection (disable, require, verify-ca, verify-full)
+    sslMode: require
+
+  # Bundled PostgreSQL settings (bitnami/postgresql chart)
+  auth:
+    # -- PostgreSQL database name
+    database: kubeai_ops
+    # -- PostgreSQL username
+    username: kubeai_ops
+    # -- PostgreSQL password (auto-generated if empty)
+    password: ""
+    # -- Name of existing secret for PostgreSQL
+    existingSecret: ""
+
+  primary:
+    persistence:
+      # -- Enable persistence for PostgreSQL
+      enabled: true
+      # -- Storage class for PostgreSQL PVC
+      storageClass: ""
+      # -- Size of PostgreSQL PVC
+      size: 10Gi
+
+    resources:
+      limits:
+        cpu: "1"
+        memory: 1Gi
+      requests:
+        cpu: 250m
+        memory: 256Mi
+
+# -----------------------------------------------------------------------------
+# Prometheus Configuration
+# -----------------------------------------------------------------------------
+prometheus:
+  # -- Enable Prometheus integration
+  enabled: true
+
+  # Use existing Prometheus instance
+  existing:
+    # -- Use existing Prometheus instead of bundled
+    enabled: false
+    # -- URL of existing Prometheus server
+    url: ""
+    # -- Name of existing secret containing Prometheus auth
+    authSecret: ""
+    # -- Key in secret for bearer token
+    tokenKey: "token"
+
+  # Alert configuration
+  alerts:
+    # -- Enable Prometheus alerting rules
+    enabled: true
+    # -- Alert severity levels to process
+    severities:
+      - critical
+      - warning
+    # -- Labels to add to all alerts
+    additionalLabels: {}
+
+  # ServiceMonitor configuration
+  serviceMonitor:
+    # -- Enable ServiceMonitor for AI agent metrics
+    enabled: true
+    # -- Scrape interval
+    interval: 30s
+    # -- Scrape timeout
+    scrapeTimeout: 10s
+    # -- Additional labels for ServiceMonitor
+    additionalLabels: {}
+
+# -----------------------------------------------------------------------------
+# Slack Integration
+# -----------------------------------------------------------------------------
+slack:
+  # -- Enable Slack notifications
+  enabled: false
+
+  # Webhook configuration
+  webhook:
+    # -- Slack webhook URL (use existingSecret in production)
+    url: ""
+    # -- Name of existing secret containing webhook URL
+    existingSecret: ""
+    # -- Key in secret for webhook URL
+    urlKey: "slack-webhook-url"
+
+  # Notification settings
+  config:
+    # -- Default Slack channel for notifications
+    channel: "#incidents"
+    # -- Username for Slack messages
+    username: "KubeAI-Ops"
+    # -- Icon emoji for Slack messages
+    iconEmoji: ":robot_face:"
+    # -- Severity levels to notify
+    notifySeverities:
+      - critical
+      - warning
+    # -- Include AI analysis in notifications
+    includeAnalysis: true
+    # -- Include remediation suggestions
+    includeRemediation: true
+
+# -----------------------------------------------------------------------------
+# PagerDuty Integration
+# -----------------------------------------------------------------------------
+pagerduty:
+  # -- Enable PagerDuty integration
+  enabled: false
+
+  # API configuration
+  config:
+    # -- PagerDuty routing key (use existingSecret in production)
+    routingKey: ""
+    # -- Name of existing secret containing routing key
+    existingSecret: ""
+    # -- Key in secret for routing key
+    routingKeyRef: "pagerduty-routing-key"
+    # -- Severity mapping (prometheus severity -> pagerduty severity)
+    severityMapping:
+      critical: critical
+      warning: warning
+      info: info
+
+# -----------------------------------------------------------------------------
+# Ingress Configuration
+# -----------------------------------------------------------------------------
+ingress:
+  # -- Enable ingress for dashboard
+  enabled: false
+  # -- Ingress class name
+  className: nginx
+  # -- Ingress annotations
+  annotations: {}
+    # kubernetes.io/ingress.class: nginx
+    # kubernetes.io/tls-acme: "true"
+    # cert-manager.io/cluster-issuer: letsencrypt-prod
+    # nginx.ingress.kubernetes.io/ssl-redirect: "true"
+
+  # Hosts configuration
+  hosts:
+    - # -- Hostname for dashboard
+      host: kubeai-ops.example.com
+      paths:
+        - # -- Path for dashboard
+          path: /
+          # -- Path type
+          pathType: Prefix
+          # -- Backend service (dashboard or api)
+          backend: dashboard
+        - # -- API path
+          path: /api
+          # -- Path type
+          pathType: Prefix
+          # -- Backend service
+          backend: api
+
+  # TLS configuration
+  tls: []
+  #  - secretName: kubeai-ops-tls
+  #    hosts:
+  #      - kubeai-ops.example.com
+
+# -----------------------------------------------------------------------------
+# Service Account Configuration
+# -----------------------------------------------------------------------------
+serviceAccount:
+  # -- Create service account
+  create: true
+  # -- Service account name (auto-generated if empty)
+  name: ""
+  # -- Service account annotations
+  annotations: {}
+  # -- Automount service account token
+  automount: true
+
+# -----------------------------------------------------------------------------
+# RBAC Configuration
+# -----------------------------------------------------------------------------
+rbac:
+  # -- Create RBAC resources
+  create: true
+  # -- Create cluster-wide RBAC (required for multi-namespace monitoring)
+  clusterWide: true
+  # -- Additional rules to add to the ClusterRole
+  additionalRules: []
+
+# -----------------------------------------------------------------------------
+# Network Policies
+# -----------------------------------------------------------------------------
+networkPolicy:
+  # -- Enable network policies
+  enabled: false
+  # -- Allow ingress from these namespaces
+  allowedNamespaces: []
+  # -- Additional ingress rules
+  additionalIngress: []
+  # -- Additional egress rules
+  additionalEgress: []
+
+# -----------------------------------------------------------------------------
+# Pod Disruption Budget
+# -----------------------------------------------------------------------------
+podDisruptionBudget:
+  # -- Enable PDB for dashboard
+  enabled: true
+  # -- Minimum available pods
+  minAvailable: 1
+  # -- Maximum unavailable pods (alternative to minAvailable)
+  # maxUnavailable: 1
+
+# -----------------------------------------------------------------------------
+# Extra Resources
+# -----------------------------------------------------------------------------
+# -- Additional Kubernetes resources to deploy
+extraResources: []
+# Example:
+# - apiVersion: v1
+#   kind: ConfigMap
+#   metadata:
+#     name: extra-config
+#   data:
+#     key: value

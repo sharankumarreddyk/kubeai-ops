@@ -1,0 +1,82 @@
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sbloclatesttag
+  annotations:
+    description: Blocks container images with latest tag or no tag
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sBlockLatestTag
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            exemptImages:
+              type: array
+              description: List of images exempt from this policy
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sbloclatesttag
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          image := container.image
+          not is_exempt(image)
+          has_latest_tag(image)
+          msg := sprintf("Container '%v' uses image '%v' with :latest tag which is not allowed", [container.name, image])
+        }
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          image := container.image
+          not is_exempt(image)
+          missing_tag(image)
+          msg := sprintf("Container '%v' uses image '%v' without a tag which is not allowed", [container.name, image])
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.containers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.template.spec.initContainers[_]
+        }
+
+        input_containers[container] {
+          container := input.review.object.spec.ephemeralContainers[_]
+        }
+
+        has_latest_tag(image) {
+          endswith(image, ":latest")
+        }
+
+        missing_tag(image) {
+          not contains(image, ":")
+          not contains(image, "@sha256:")
+        }
+
+        is_exempt(image) {
+          exempt := input.parameters.exemptImages[_]
+          startswith(image, exempt)
+        }
+
+        is_exempt(image) {
+          not input.parameters.exemptImages
+        }
+
+        is_exempt(image) {
+          count(input.parameters.exemptImages) == 0
+        }

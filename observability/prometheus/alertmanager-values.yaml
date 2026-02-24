@@ -1,0 +1,483 @@
+# AlertManager Configuration Values
+# Part of kube-prometheus-stack Helm chart
+
+alertmanager:
+  enabled: true
+
+  # Service configuration
+  service:
+    type: ClusterIP
+    port: 9093
+    targetPort: 9093
+    annotations: {}
+    labels: {}
+
+  # Ingress configuration
+  ingress:
+    enabled: false
+    # ingressClassName: nginx
+    # hosts:
+    #   - alertmanager.example.com
+    # paths:
+    #   - /
+    # tls:
+    #   - secretName: alertmanager-tls
+    #     hosts:
+    #       - alertmanager.example.com
+
+  # ServiceMonitor for AlertManager
+  serviceMonitor:
+    selfMonitor: true
+    interval: 30s
+
+  # AlertManager specification
+  alertmanagerSpec:
+    # Replica count for high availability
+    replicas: 3
+
+    # Retention for alerts
+    retention: 120h
+
+    # Storage configuration
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: standard
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 10Gi
+
+    # Resource limits and requests
+    resources:
+      requests:
+        memory: 256Mi
+        cpu: 100m
+      limits:
+        memory: 512Mi
+        cpu: 500m
+
+    # Security context
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      fsGroup: 65534
+      seccompProfile:
+        type: RuntimeDefault
+
+    # Container security context
+    containers:
+      - name: alertmanager
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+              - ALL
+
+    # Pod anti-affinity for high availability
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: alertmanager
+              topologyKey: kubernetes.io/hostname
+
+    # Log level
+    logLevel: info
+    logFormat: logfmt
+
+    # External URL for links in alerts
+    externalUrl: "https://alertmanager.example.com"
+
+    # Route prefix
+    routePrefix: /
+
+    # Cluster peer timeout
+    clusterPeerTimeout: 15s
+
+  # AlertManager configuration
+  config:
+    global:
+      # Global configuration
+      resolve_timeout: 5m
+
+      # SMTP configuration for email notifications
+      smtp_smarthost: 'smtp.example.com:587'
+      smtp_from: 'alertmanager@example.com'
+      smtp_auth_username: 'alertmanager@example.com'
+      smtp_auth_password: '${SMTP_PASSWORD}'
+      smtp_require_tls: true
+
+      # Slack API URL
+      slack_api_url: '${SLACK_WEBHOOK_URL}'
+
+      # PagerDuty URL
+      pagerduty_url: 'https://events.pagerduty.com/v2/enqueue'
+
+      # OpsGenie API URL
+      opsgenie_api_url: 'https://api.opsgenie.com/'
+
+    # Notification templates
+    templates:
+      - '/etc/alertmanager/config/*.tmpl'
+
+    # Routing tree
+    route:
+      # Default receiver
+      receiver: 'default-receiver'
+
+      # Group alerts by these labels
+      group_by:
+        - alertname
+        - cluster
+        - environment
+        - namespace
+        - severity
+
+      # Wait time before sending a notification for a group
+      group_wait: 30s
+
+      # Wait time before sending notification about new alerts in group
+      group_interval: 5m
+
+      # Wait time before resending a notification
+      repeat_interval: 4h
+
+      # Child routes
+      routes:
+        # Critical alerts - PagerDuty + Slack
+        - receiver: 'critical-receiver'
+          matchers:
+            - severity = critical
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 1h
+          continue: false
+
+        # High severity alerts - PagerDuty during business hours, Slack always
+        - receiver: 'high-receiver'
+          matchers:
+            - severity = high
+          group_wait: 30s
+          group_interval: 5m
+          repeat_interval: 2h
+          continue: false
+
+        # Warning alerts - Slack only
+        - receiver: 'warning-receiver'
+          matchers:
+            - severity = warning
+          group_wait: 1m
+          group_interval: 10m
+          repeat_interval: 6h
+          continue: false
+
+        # Info alerts - Email digest
+        - receiver: 'info-receiver'
+          matchers:
+            - severity = info
+          group_wait: 5m
+          group_interval: 30m
+          repeat_interval: 24h
+          continue: false
+
+        # Watchdog alerts (heartbeat) - Send to dead man's switch
+        - receiver: 'watchdog-receiver'
+          matchers:
+            - alertname = Watchdog
+          group_wait: 0s
+          group_interval: 1m
+          repeat_interval: 1m
+          continue: false
+
+        # Infrastructure alerts
+        - receiver: 'infrastructure-receiver'
+          matchers:
+            - team = infrastructure
+          group_by:
+            - alertname
+            - instance
+          continue: true
+
+        # Application alerts
+        - receiver: 'application-receiver'
+          matchers:
+            - team = application
+          group_by:
+            - alertname
+            - service
+            - namespace
+          continue: true
+
+    # Inhibition rules
+    inhibit_rules:
+      # Inhibit lower severity alerts when higher severity fires
+      - source_matchers:
+          - severity = critical
+        target_matchers:
+          - severity =~ warning|info
+        equal:
+          - alertname
+          - cluster
+          - namespace
+
+      - source_matchers:
+          - severity = high
+        target_matchers:
+          - severity =~ warning|info
+        equal:
+          - alertname
+          - cluster
+          - namespace
+
+      - source_matchers:
+          - severity = warning
+        target_matchers:
+          - severity = info
+        equal:
+          - alertname
+          - cluster
+          - namespace
+
+      # Inhibit alerts when node is down
+      - source_matchers:
+          - alertname = NodeDown
+        target_matchers:
+          - alertname =~ ".*"
+        equal:
+          - node
+
+      # Inhibit alerts when cluster is unreachable
+      - source_matchers:
+          - alertname = ClusterUnreachable
+        target_matchers:
+          - alertname =~ ".*"
+        equal:
+          - cluster
+
+      # Inhibit pod alerts when deployment is updating
+      - source_matchers:
+          - alertname = DeploymentUpdating
+        target_matchers:
+          - alertname =~ PodCrashLooping|PodNotReady
+        equal:
+          - namespace
+          - deployment
+
+    # Receivers
+    receivers:
+      # Default receiver
+      - name: 'default-receiver'
+        slack_configs:
+          - channel: '#alerts-general'
+            send_resolved: true
+            title: '{{ template "slack.default.title" . }}'
+            text: '{{ template "slack.default.text" . }}'
+            actions:
+              - type: button
+                text: 'Runbook'
+                url: '{{ (index .Alerts 0).Annotations.runbook_url }}'
+              - type: button
+                text: 'Dashboard'
+                url: '{{ (index .Alerts 0).Annotations.dashboard_url }}'
+              - type: button
+                text: 'Silence'
+                url: '{{ template "__alert_silence_link" . }}'
+
+      # Critical alerts receiver
+      - name: 'critical-receiver'
+        pagerduty_configs:
+          - service_key: '${PAGERDUTY_SERVICE_KEY}'
+            severity: critical
+            description: '{{ template "pagerduty.default.description" . }}'
+            details:
+              firing: '{{ template "pagerduty.default.instances" .Alerts.Firing }}'
+              resolved: '{{ template "pagerduty.default.instances" .Alerts.Resolved }}'
+              num_firing: '{{ .Alerts.Firing | len }}'
+              num_resolved: '{{ .Alerts.Resolved | len }}'
+        slack_configs:
+          - channel: '#alerts-critical'
+            send_resolved: true
+            color: '{{ if eq .Status "firing" }}danger{{ else }}good{{ end }}'
+            title: ':rotating_light: [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            text: '{{ template "slack.default.text" . }}'
+
+      # High severity receiver
+      - name: 'high-receiver'
+        pagerduty_configs:
+          - service_key: '${PAGERDUTY_SERVICE_KEY}'
+            severity: error
+            description: '{{ template "pagerduty.default.description" . }}'
+        slack_configs:
+          - channel: '#alerts-high'
+            send_resolved: true
+            color: '{{ if eq .Status "firing" }}warning{{ else }}good{{ end }}'
+            title: ':warning: [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            text: '{{ template "slack.default.text" . }}'
+
+      # Warning receiver
+      - name: 'warning-receiver'
+        slack_configs:
+          - channel: '#alerts-warning'
+            send_resolved: true
+            color: '{{ if eq .Status "firing" }}warning{{ else }}good{{ end }}'
+            title: ':warning: [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            text: '{{ template "slack.default.text" . }}'
+
+      # Info receiver
+      - name: 'info-receiver'
+        email_configs:
+          - to: 'alerts-info@example.com'
+            send_resolved: true
+            html: '{{ template "email.default.html" . }}'
+            headers:
+              Subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+
+      # Watchdog receiver (dead man's switch)
+      - name: 'watchdog-receiver'
+        webhook_configs:
+          - url: 'https://deadmanssnitch.com/example/webhook'
+            send_resolved: false
+
+      # Infrastructure team receiver
+      - name: 'infrastructure-receiver'
+        slack_configs:
+          - channel: '#team-infrastructure'
+            send_resolved: true
+            title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            text: '{{ template "slack.default.text" . }}'
+        email_configs:
+          - to: 'infrastructure-team@example.com'
+            send_resolved: true
+
+      # Application team receiver
+      - name: 'application-receiver'
+        slack_configs:
+          - channel: '#team-application'
+            send_resolved: true
+            title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            text: '{{ template "slack.default.text" . }}'
+        email_configs:
+          - to: 'application-team@example.com'
+            send_resolved: true
+
+  # AlertManager templates
+  templateFiles:
+    slack.tmpl: |
+      {{ define "slack.default.title" -}}
+      [{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}
+      {{- end }}
+
+      {{ define "slack.default.text" -}}
+      {{ range .Alerts }}
+      *Alert:* {{ .Annotations.summary }}
+      *Description:* {{ .Annotations.description }}
+      *Severity:* {{ .Labels.severity }}
+      *Cluster:* {{ .Labels.cluster }}
+      *Namespace:* {{ .Labels.namespace }}
+      *Details:*
+      {{ range .Labels.SortedPairs }}  - *{{ .Name }}:* `{{ .Value }}`
+      {{ end }}
+      {{ end }}
+      {{- end }}
+
+      {{ define "__alert_silence_link" -}}
+      {{ .ExternalURL }}/#/silences/new?filter=%7B
+      {{- range .CommonLabels.SortedPairs -}}
+      {{- if ne .Name "alertname" -}}
+      {{- .Name }}%3D"{{ .Value }}"
+      {{- end -}}
+      {{- end -}}
+      %7D
+      {{- end }}
+
+    pagerduty.tmpl: |
+      {{ define "pagerduty.default.description" -}}
+      {{ .CommonAnnotations.summary }}
+      {{- end }}
+
+      {{ define "pagerduty.default.instances" -}}
+      {{ range . }}
+      - {{ .Labels.instance }}: {{ .Annotations.description }}
+      {{ end }}
+      {{- end }}
+
+    email.tmpl: |
+      {{ define "email.default.html" -}}
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { font-family: Arial, sans-serif; }
+          .alert { padding: 10px; margin: 10px 0; border-radius: 5px; }
+          .critical { background-color: #ff4444; color: white; }
+          .high { background-color: #ff8800; color: white; }
+          .warning { background-color: #ffcc00; }
+          .info { background-color: #00aaff; color: white; }
+          table { border-collapse: collapse; width: 100%; }
+          th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+          th { background-color: #4CAF50; color: white; }
+        </style>
+      </head>
+      <body>
+        <h1>{{ .Status | toUpper }}: {{ .CommonLabels.alertname }}</h1>
+        {{ range .Alerts }}
+        <div class="alert {{ .Labels.severity }}">
+          <h2>{{ .Annotations.summary }}</h2>
+          <p>{{ .Annotations.description }}</p>
+          <table>
+            <tr><th>Label</th><th>Value</th></tr>
+            {{ range .Labels.SortedPairs }}
+            <tr><td>{{ .Name }}</td><td>{{ .Value }}</td></tr>
+            {{ end }}
+          </table>
+        </div>
+        {{ end }}
+      </body>
+      </html>
+      {{- end }}
+
+  # Secret for sensitive configuration
+  # These should be provided via external secrets
+  secret:
+    annotations: {}
+    # Secrets are referenced via environment variables in config above
+    # SLACK_WEBHOOK_URL, PAGERDUTY_SERVICE_KEY, SMTP_PASSWORD should be
+    # provided via external-secrets or sealed-secrets
+
+# Time intervals for muting (optional)
+# Can be used for maintenance windows
+alertmanagerConfig:
+  global:
+    time_intervals:
+      - name: business-hours
+        time_intervals:
+          - weekdays: ['monday:friday']
+            times:
+              - start_time: '09:00'
+                end_time: '17:00'
+            location: 'America/New_York'
+      - name: outside-business-hours
+        time_intervals:
+          - weekdays: ['monday:friday']
+            times:
+              - start_time: '00:00'
+                end_time: '09:00'
+              - start_time: '17:00'
+                end_time: '24:00'
+            location: 'America/New_York'
+          - weekdays: ['saturday', 'sunday']
+            location: 'America/New_York'
+      - name: maintenance-window
+        time_intervals:
+          - weekdays: ['sunday']
+            times:
+              - start_time: '02:00'
+                end_time: '06:00'
+            location: 'America/New_York'

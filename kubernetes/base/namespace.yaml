@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitops-platform
+  labels:
+    app.kubernetes.io/name: gitops-platform
+    app.kubernetes.io/managed-by: kustomize
+    istio-injection: enabled
+  annotations:
+    scheduler.alpha.kubernetes.io/defaultTolerations: '[{"key":"dedicated","operator":"Equal","value":"app","effect":"NoSchedule"}]'

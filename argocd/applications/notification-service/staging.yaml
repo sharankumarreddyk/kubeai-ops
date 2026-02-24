@@ -1,0 +1,69 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: notification-service-staging
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: notification-service
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: application
+    environment: staging
+    team: notifications
+  annotations:
+    argocd.argoproj.io/sync-wave: "30"
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: staging-deployments
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: staging-alerts
+    notifications.argoproj.io/subscribe.on-health-degraded.slack: staging-alerts
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: applications
+
+  source:
+    repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+    targetRevision: HEAD
+    path: services/notification-service/kubernetes/overlays/staging
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: staging
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+      - Validate=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: ''
+      kind: Service
+      jsonPointers:
+        - /spec/clusterIP
+        - /spec/clusterIPs
+
+  revisionHistoryLimit: 10
+
+  info:
+    - name: Environment
+      value: Staging
+    - name: Team
+      value: Notifications
+    - name: Slack Channel
+      value: '#staging-deployments'

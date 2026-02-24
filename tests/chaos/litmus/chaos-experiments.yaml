@@ -1,0 +1,780 @@
+---
+# LitmusChaos Experiments Catalog
+# This file contains the ChaosExperiment definitions that can be referenced by ChaosEngines
+---
+# Pod Kill Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-kill
+  namespace: litmus
+  labels:
+    name: pod-kill
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-kill
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: CHAOS_INTERVAL
+        value: "10"
+      - name: FORCE
+        value: "false"
+      - name: PODS_AFFECTED_PERC
+        value: "50"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "serial"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: NODE_LABEL
+        value: ""
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: pod-kill
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+
+---
+# Pod CPU Hog Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-cpu-hog
+  namespace: litmus
+  labels:
+    name: pod-cpu-hog
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-cpu-hog
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: CPU_CORES
+        value: "1"
+      - name: CPU_LOAD
+        value: "100"
+      - name: PODS_AFFECTED_PERC
+        value: "100"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "parallel"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: pod-cpu-hog
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true
+
+---
+# Pod Memory Hog Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-memory-hog
+  namespace: litmus
+  labels:
+    name: pod-memory-hog
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-memory-hog
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: MEMORY_CONSUMPTION
+        value: "500"
+      - name: NUMBER_OF_WORKERS
+        value: "4"
+      - name: PODS_AFFECTED_PERC
+        value: "100"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "parallel"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: pod-memory-hog
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true
+
+---
+# Pod Network Partition Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-network-partition
+  namespace: litmus
+  labels:
+    name: pod-network-partition
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: [""]
+        resources: ["services", "endpoints"]
+        verbs: ["get", "list"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+      - apiGroups: ["networking.k8s.io"]
+        resources: ["networkpolicies"]
+        verbs: ["create", "delete", "get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-network-partition
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: NETWORK_INTERFACE
+        value: "eth0"
+      - name: DESTINATION_IPS
+        value: ""
+      - name: DESTINATION_HOSTS
+        value: ""
+      - name: DESTINATION_PORTS
+        value: ""
+      - name: NETWORK_PACKET_LOSS_PERCENTAGE
+        value: "100"
+      - name: PODS_AFFECTED_PERC
+        value: "100"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "parallel"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: TC_IMAGE
+        value: "gaiadocker/iproute2"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: pod-network-partition
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true
+        capabilities:
+          add:
+            - NET_ADMIN
+            - SYS_ADMIN
+
+---
+# Pod Network Loss Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-network-loss
+  namespace: litmus
+  labels:
+    name: pod-network-loss
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-network-loss
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: NETWORK_INTERFACE
+        value: "eth0"
+      - name: DESTINATION_IPS
+        value: ""
+      - name: DESTINATION_HOSTS
+        value: ""
+      - name: NETWORK_PACKET_LOSS_PERCENTAGE
+        value: "50"
+      - name: PODS_AFFECTED_PERC
+        value: "100"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "parallel"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: TC_IMAGE
+        value: "gaiadocker/iproute2"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: pod-network-loss
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true
+        capabilities:
+          add:
+            - NET_ADMIN
+
+---
+# Pod Network Latency Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-network-latency
+  namespace: litmus
+  labels:
+    name: pod-network-latency
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-network-latency
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: NETWORK_INTERFACE
+        value: "eth0"
+      - name: DESTINATION_IPS
+        value: ""
+      - name: DESTINATION_HOSTS
+        value: ""
+      - name: NETWORK_LATENCY
+        value: "200"
+      - name: JITTER
+        value: "50"
+      - name: PODS_AFFECTED_PERC
+        value: "100"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "parallel"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: TC_IMAGE
+        value: "gaiadocker/iproute2"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: pod-network-latency
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true
+        capabilities:
+          add:
+            - NET_ADMIN
+
+---
+# Node Drain Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: node-drain
+  namespace: litmus
+  labels:
+    name: node-drain
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Cluster
+    permissions:
+      - apiGroups: [""]
+        resources: ["nodes"]
+        verbs: ["get", "list", "watch", "patch", "update"]
+      - apiGroups: [""]
+        resources: ["nodes/eviction"]
+        verbs: ["create"]
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection", "watch"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log", "pods/eviction"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update", "watch"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list", "watch"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["policy"]
+        resources: ["poddisruptionbudgets"]
+        verbs: ["get", "list", "watch"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name node-drain
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "300"
+      - name: DRAIN_TIMEOUT
+        value: "180"
+      - name: TARGET_NODE
+        value: ""
+      - name: NODE_LABEL
+        value: ""
+      - name: FORCE
+        value: "false"
+      - name: DELETE_EMPTYDIR_DATA
+        value: "false"
+      - name: IGNORE_DAEMONSETS
+        value: "true"
+      - name: POD_GRACE_PERIOD
+        value: "30"
+      - name: UNCORDON_NODE
+        value: "true"
+      - name: RAMP_TIME
+        value: ""
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: node-drain
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+
+---
+# Node Taint Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: node-taint
+  namespace: litmus
+  labels:
+    name: node-taint
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Cluster
+    permissions:
+      - apiGroups: [""]
+        resources: ["nodes"]
+        verbs: ["get", "list", "watch", "patch", "update"]
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name node-taint
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: TARGET_NODE
+        value: ""
+      - name: NODE_LABEL
+        value: ""
+      - name: TAINTS_TO_ADD
+        value: ""
+      - name: RAMP_TIME
+        value: ""
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: node-taint
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+
+---
+# Container Kill Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: container-kill
+  namespace: litmus
+  labels:
+    name: container-kill
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name container-kill
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: CHAOS_INTERVAL
+        value: "10"
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: SIGNAL
+        value: "SIGKILL"
+      - name: PODS_AFFECTED_PERC
+        value: "50"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "serial"
+      - name: TARGET_PODS
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: container-kill
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true
+
+---
+# Disk Fill Experiment
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: disk-fill
+  namespace: litmus
+  labels:
+    name: disk-fill
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+    app.kubernetes.io/version: "3.0.0"
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: ["batch"]
+        resources: ["jobs"]
+        verbs: ["create", "delete", "get", "list", "deletecollection"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "delete", "get", "list", "patch", "update"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+        verbs: ["get", "list"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name disk-fill
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "60"
+      - name: FILL_PERCENTAGE
+        value: "80"
+      - name: EPHEMERAL_STORAGE_MEBIBYTES
+        value: ""
+      - name: CONTAINER_PATH
+        value: "/var/lib/containerd"
+      - name: PODS_AFFECTED_PERC
+        value: "100"
+      - name: RAMP_TIME
+        value: ""
+      - name: SEQUENCE
+        value: "parallel"
+      - name: TARGET_PODS
+        value: ""
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: LIB
+        value: "litmus"
+      - name: LIB_IMAGE
+        value: "litmuschaos/go-runner:3.0.0"
+    labels:
+      name: disk-fill
+      app.kubernetes.io/part-of: litmus
+      app.kubernetes.io/component: experiment-job
+      app.kubernetes.io/version: "3.0.0"
+    securityContext:
+      containerSecurityContext:
+        privileged: true

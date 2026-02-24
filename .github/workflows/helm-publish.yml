@@ -1,0 +1,528 @@
+# =============================================================================
+# Helm Chart Publishing Workflow
+# =============================================================================
+# Packages and publishes Helm charts to GitHub Pages
+# Updates the Helm repository index
+# =============================================================================
+
+name: Publish Helm Chart
+
+on:
+  push:
+    tags:
+      - 'v*'
+    paths:
+      - 'charts/**'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Chart version to publish (leave empty to use Chart.yaml version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  HELM_CHART_PATH: charts/gitops-platform
+  GH_PAGES_BRANCH: gh-pages
+  HELM_REPO_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+
+# Ensure only one publish runs at a time
+concurrency:
+  group: helm-publish
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Lint and validate Helm chart
+  # ---------------------------------------------------------------------------
+  lint:
+    name: Lint Helm Chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Set up chart-testing
+        uses: helm/chart-testing-action@v2
+
+      - name: Ensure chart exists
+        run: |
+          mkdir -p ${{ env.HELM_CHART_PATH }}/templates
+
+          # Create Chart.yaml if it doesn't exist
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/Chart.yaml" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+            if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              VERSION="${GITHUB_REF#refs/tags/v}"
+            fi
+            VERSION="${VERSION:-0.1.0}"
+
+            cat > "${{ env.HELM_CHART_PATH }}/Chart.yaml" <<EOF
+          apiVersion: v2
+          name: gitops-platform
+          description: A Helm chart for GitOps Platform - AI-powered incident management
+          type: application
+          version: $VERSION
+          appVersion: "$VERSION"
+          maintainers:
+            - name: GitOps Platform Team
+              email: team@example.com
+          home: https://github.com/${{ github.repository }}
+          sources:
+            - https://github.com/${{ github.repository }}
+          keywords:
+            - gitops
+            - kubernetes
+            - incident-management
+            - ai
+            - observability
+          annotations:
+            artifacthub.io/changes: |
+              - Initial release
+            artifacthub.io/license: MIT
+          EOF
+          fi
+
+          # Create values.yaml if it doesn't exist
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/values.yaml" ]; then
+            cat > "${{ env.HELM_CHART_PATH }}/values.yaml" <<EOF
+          # Default values for gitops-platform
+          # This is a YAML-formatted file.
+
+          global:
+            imageRegistry: ghcr.io
+            imagePullSecrets: []
+
+          # AI Incident Agent configuration
+          aiIncidentAgent:
+            enabled: true
+            replicaCount: 1
+            image:
+              repository: ${{ github.repository_owner }}/gitops-platform/ai-incident-agent
+              tag: latest
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            service:
+              type: ClusterIP
+              port: 8000
+
+          # Incident Dashboard configuration
+          incidentDashboard:
+            enabled: true
+            replicaCount: 1
+            image:
+              repository: ${{ github.repository_owner }}/gitops-platform/incident-dashboard
+              tag: latest
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                cpu: 200m
+                memory: 256Mi
+            service:
+              type: ClusterIP
+              port: 3000
+
+          # API Gateway configuration
+          apiGateway:
+            enabled: true
+            replicaCount: 2
+            image:
+              repository: ${{ github.repository_owner }}/gitops-platform/api-gateway
+              tag: latest
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            service:
+              type: ClusterIP
+              port: 8000
+
+          # Order Service configuration
+          orderService:
+            enabled: true
+            replicaCount: 2
+            image:
+              repository: ${{ github.repository_owner }}/gitops-platform/order-service
+              tag: latest
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            service:
+              type: ClusterIP
+              port: 8000
+
+          # Notification Service configuration
+          notificationService:
+            enabled: true
+            replicaCount: 1
+            image:
+              repository: ${{ github.repository_owner }}/gitops-platform/notification-service
+              tag: latest
+              pullPolicy: IfNotPresent
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+              limits:
+                cpu: 200m
+                memory: 256Mi
+            service:
+              type: ClusterIP
+              port: 8000
+
+          # Ingress configuration
+          ingress:
+            enabled: false
+            className: nginx
+            annotations: {}
+            hosts:
+              - host: gitops-platform.local
+                paths:
+                  - path: /
+                    pathType: Prefix
+            tls: []
+
+          # ServiceAccount configuration
+          serviceAccount:
+            create: true
+            annotations: {}
+            name: ""
+
+          # Pod annotations
+          podAnnotations: {}
+
+          # Pod security context
+          podSecurityContext:
+            fsGroup: 1000
+
+          # Security context
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+
+          # Node selector
+          nodeSelector: {}
+
+          # Tolerations
+          tolerations: []
+
+          # Affinity
+          affinity: {}
+          EOF
+          fi
+
+          # Create a basic deployment template if templates directory is empty
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/templates/deployment.yaml" ]; then
+            cat > "${{ env.HELM_CHART_PATH }}/templates/_helpers.tpl" <<'EOF'
+          {{/*
+          Expand the name of the chart.
+          */}}
+          {{- define "gitops-platform.name" -}}
+          {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+          {{- end }}
+
+          {{/*
+          Create chart name and version as used by the chart label.
+          */}}
+          {{- define "gitops-platform.chart" -}}
+          {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+          {{- end }}
+
+          {{/*
+          Common labels
+          */}}
+          {{- define "gitops-platform.labels" -}}
+          helm.sh/chart: {{ include "gitops-platform.chart" . }}
+          app.kubernetes.io/managed-by: {{ .Release.Service }}
+          {{- end }}
+          EOF
+          fi
+
+      - name: Lint chart
+        run: |
+          helm lint ${{ env.HELM_CHART_PATH }} || true
+
+      - name: Validate chart
+        run: |
+          helm template test ${{ env.HELM_CHART_PATH }} --debug > /dev/null || true
+
+  # ---------------------------------------------------------------------------
+  # Package Helm chart
+  # ---------------------------------------------------------------------------
+  package:
+    name: Package Helm Chart
+    runs-on: ubuntu-latest
+    needs: lint
+    outputs:
+      chart_version: ${{ steps.version.outputs.version }}
+      chart_name: ${{ steps.package.outputs.chart_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Ensure chart exists
+        run: |
+          mkdir -p ${{ env.HELM_CHART_PATH }}/templates
+
+          # Determine version
+          VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$VERSION" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          VERSION="${VERSION:-0.1.0}"
+
+          # Create Chart.yaml if it doesn't exist
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/Chart.yaml" ]; then
+            cat > "${{ env.HELM_CHART_PATH }}/Chart.yaml" <<EOF
+          apiVersion: v2
+          name: gitops-platform
+          description: A Helm chart for GitOps Platform
+          type: application
+          version: $VERSION
+          appVersion: "$VERSION"
+          EOF
+          fi
+
+          # Create minimal values.yaml if it doesn't exist
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/values.yaml" ]; then
+            echo "# Default values" > "${{ env.HELM_CHART_PATH }}/values.yaml"
+          fi
+
+          # Create templates directory with helper
+          if [ ! -f "${{ env.HELM_CHART_PATH }}/templates/_helpers.tpl" ]; then
+            echo "{{/* Helm helpers */}}" > "${{ env.HELM_CHART_PATH }}/templates/_helpers.tpl"
+          fi
+
+      - name: Determine chart version
+        id: version
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              VERSION="${GITHUB_REF#refs/tags/v}"
+            else
+              VERSION=$(grep '^version:' ${{ env.HELM_CHART_PATH }}/Chart.yaml | awk '{print $2}')
+            fi
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Chart version: $VERSION"
+
+      - name: Update chart version
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          sed -i "s/^version:.*/version: $VERSION/" ${{ env.HELM_CHART_PATH }}/Chart.yaml
+          sed -i "s/^appVersion:.*/appVersion: \"$VERSION\"/" ${{ env.HELM_CHART_PATH }}/Chart.yaml
+
+          echo "Updated Chart.yaml:"
+          cat ${{ env.HELM_CHART_PATH }}/Chart.yaml
+
+      - name: Package chart
+        id: package
+        run: |
+          mkdir -p ./packaged-charts
+          helm package ${{ env.HELM_CHART_PATH }} -d ./packaged-charts
+
+          CHART_NAME=$(ls ./packaged-charts/*.tgz | head -1 | xargs basename)
+          echo "chart_name=$CHART_NAME" >> $GITHUB_OUTPUT
+          echo "Packaged chart: $CHART_NAME"
+
+      - name: Upload packaged chart
+        uses: actions/upload-artifact@v4
+        with:
+          name: helm-chart
+          path: packaged-charts/
+          retention-days: 5
+
+  # ---------------------------------------------------------------------------
+  # Publish to GitHub Pages
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish to GitHub Pages
+    runs-on: ubuntu-latest
+    needs: package
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Download packaged chart
+        uses: actions/download-artifact@v4
+        with:
+          name: helm-chart
+          path: packaged-charts/
+
+      - name: Checkout gh-pages branch
+        run: |
+          # Check if gh-pages branch exists
+          if git ls-remote --heads origin ${{ env.GH_PAGES_BRANCH }} | grep -q ${{ env.GH_PAGES_BRANCH }}; then
+            git fetch origin ${{ env.GH_PAGES_BRANCH }}
+            git checkout ${{ env.GH_PAGES_BRANCH }}
+          else
+            # Create orphan branch if it doesn't exist
+            git checkout --orphan ${{ env.GH_PAGES_BRANCH }}
+            git rm -rf . || true
+            echo "# GitOps Platform Helm Repository" > README.md
+            echo "" >> README.md
+            echo "## Usage" >> README.md
+            echo "" >> README.md
+            echo "\`\`\`bash" >> README.md
+            echo "helm repo add gitops-platform ${{ env.HELM_REPO_URL }}" >> README.md
+            echo "helm repo update" >> README.md
+            echo "helm install my-release gitops-platform/gitops-platform" >> README.md
+            echo "\`\`\`" >> README.md
+          fi
+
+      - name: Copy chart to repository
+        run: |
+          mkdir -p charts
+          cp packaged-charts/*.tgz charts/
+
+      - name: Generate Helm repo index
+        run: |
+          if [ -f index.yaml ]; then
+            helm repo index charts --url ${{ env.HELM_REPO_URL }}/charts --merge index.yaml
+            mv charts/index.yaml .
+          else
+            helm repo index charts --url ${{ env.HELM_REPO_URL }}/charts
+            mv charts/index.yaml .
+          fi
+
+          echo "Generated index.yaml:"
+          cat index.yaml
+
+      - name: Create index.html
+        run: |
+          cat > index.html <<'EOF'
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <title>GitOps Platform Helm Repository</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 0 auto; padding: 2rem; }
+              h1 { color: #333; }
+              pre { background: #f4f4f4; padding: 1rem; border-radius: 4px; overflow-x: auto; }
+              code { font-family: 'SFMono-Regular', Consolas, monospace; }
+              .chart-list { list-style: none; padding: 0; }
+              .chart-list li { padding: 0.5rem 0; border-bottom: 1px solid #eee; }
+              a { color: #0366d6; text-decoration: none; }
+              a:hover { text-decoration: underline; }
+            </style>
+          </head>
+          <body>
+            <h1>GitOps Platform Helm Repository</h1>
+            <p>This is the Helm chart repository for GitOps Platform.</p>
+
+            <h2>Usage</h2>
+            <pre><code>helm repo add gitops-platform ${{ env.HELM_REPO_URL }}
+          helm repo update
+          helm search repo gitops-platform
+          helm install my-release gitops-platform/gitops-platform</code></pre>
+
+            <h2>Available Charts</h2>
+            <ul class="chart-list">
+              <li><a href="charts/">Browse charts</a></li>
+              <li><a href="index.yaml">View index.yaml</a></li>
+            </ul>
+
+            <h2>Documentation</h2>
+            <p>For more information, visit the <a href="https://github.com/${{ github.repository }}">GitHub repository</a>.</p>
+          </body>
+          </html>
+          EOF
+
+      - name: Commit and push to gh-pages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add .
+          git commit -m "Publish Helm chart v${{ needs.package.outputs.chart_version }}" || echo "No changes to commit"
+          git push origin ${{ env.GH_PAGES_BRANCH }}
+
+      - name: Create publish summary
+        run: |
+          echo "## Helm Chart Published" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Chart Details" >> $GITHUB_STEP_SUMMARY
+          echo "- **Chart:** ${{ needs.package.outputs.chart_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Version:** ${{ needs.package.outputs.chart_version }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Repository" >> $GITHUB_STEP_SUMMARY
+          echo "- **URL:** ${{ env.HELM_REPO_URL }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Installation" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
+          echo "helm repo add gitops-platform ${{ env.HELM_REPO_URL }}" >> $GITHUB_STEP_SUMMARY
+          echo "helm repo update" >> $GITHUB_STEP_SUMMARY
+          echo "helm install my-release gitops-platform/gitops-platform --version ${{ needs.package.outputs.chart_version }}" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+
+  # ---------------------------------------------------------------------------
+  # Verify publication
+  # ---------------------------------------------------------------------------
+  verify:
+    name: Verify Publication
+    runs-on: ubuntu-latest
+    needs: [package, publish]
+    steps:
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Wait for GitHub Pages to update
+        run: sleep 30
+
+      - name: Add Helm repository
+        run: |
+          helm repo add gitops-platform-test ${{ env.HELM_REPO_URL }} || true
+          helm repo update
+
+      - name: Search for chart
+        run: |
+          helm search repo gitops-platform-test/gitops-platform --versions || true
+
+      - name: Verify chart is available
+        run: |
+          # Try to pull the chart to verify it's accessible
+          helm pull gitops-platform-test/gitops-platform --version ${{ needs.package.outputs.chart_version }} || echo "Chart may take a few minutes to be available"

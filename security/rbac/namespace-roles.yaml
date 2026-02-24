@@ -1,0 +1,159 @@
+# Namespace-Scoped Roles for GitOps Platform
+# Defines roles that are applied at the namespace level
+---
+# Application Namespace Admin Role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: namespace-admin
+  namespace: default
+  labels:
+    app.kubernetes.io/name: namespace-admin
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Full administrative access within a namespace"
+rules:
+  # Full access to most namespace resources
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - pods/exec
+      - pods/portforward
+      - pods/attach
+      - services
+      - endpoints
+      - configmaps
+      - secrets
+      - persistentvolumeclaims
+      - events
+      - serviceaccounts
+    verbs: ["*"]
+  # Apps resources
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+      - statefulsets
+      - daemonsets
+    verbs: ["*"]
+  # Batch resources
+  - apiGroups: ["batch"]
+    resources:
+      - jobs
+      - cronjobs
+    verbs: ["*"]
+  # Networking
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+      - networkpolicies
+    verbs: ["*"]
+  # Autoscaling
+  - apiGroups: ["autoscaling"]
+    resources:
+      - horizontalpodautoscalers
+    verbs: ["*"]
+  # RBAC within namespace
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources:
+      - roles
+      - rolebindings
+    verbs: ["*"]
+---
+# Application Deployer Role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: app-deployer
+  namespace: default
+  labels:
+    app.kubernetes.io/name: app-deployer
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Role for deploying and managing applications"
+rules:
+  # Deployments
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - deployments/scale
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Services
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Pods (for monitoring deployments)
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+    verbs: ["get", "list", "watch"]
+  # Ingresses
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - ingresses
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+# Log Viewer Role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: log-viewer
+  namespace: default
+  labels:
+    app.kubernetes.io/name: log-viewer
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Read-only access to pod logs for debugging"
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources:
+      - events
+    verbs: ["get", "list", "watch"]
+---
+# Secret Manager Role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: secret-manager
+  namespace: default
+  labels:
+    app.kubernetes.io/name: secret-manager
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Manage secrets within the namespace"
+rules:
+  - apiGroups: [""]
+    resources:
+      - secrets
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+# Config Manager Role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: config-manager
+  namespace: default
+  labels:
+    app.kubernetes.io/name: config-manager
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Manage ConfigMaps within the namespace"
+rules:
+  - apiGroups: [""]
+    resources:
+      - configmaps
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

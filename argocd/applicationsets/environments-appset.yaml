@@ -1,0 +1,162 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: environments
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: environments-appset
+    app.kubernetes.io/part-of: gitops-platform
+    app.kubernetes.io/component: applicationset
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  # Git generator - discovers environments from directory structure
+  generators:
+    - git:
+        repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+        revision: HEAD
+        directories:
+          - path: kubernetes/overlays/*
+        # Exclude certain directories
+        # - path: kubernetes/overlays/local
+        #   exclude: true
+
+    # Cluster generator - deploy to all registered clusters
+    - clusters:
+        selector:
+          matchLabels:
+            argocd.argoproj.io/auto-deploy: "true"
+        # Optional: match specific clusters
+        # matchExpressions:
+        #   - key: environment
+        #     operator: In
+        #     values:
+        #       - production
+        #       - staging
+        values:
+          clusterType: '{{metadata.labels.type}}'
+
+    # Merge generator - combine multiple generators
+    - merge:
+        mergeKeys:
+          - environment
+        generators:
+          - list:
+              elements:
+                - environment: dev
+                  autoSync: "true"
+                  replicas: "1"
+                  resources: low
+                - environment: staging
+                  autoSync: "true"
+                  replicas: "2"
+                  resources: medium
+                - environment: prod
+                  autoSync: "false"
+                  replicas: "3"
+                  resources: high
+          - git:
+              repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+              revision: HEAD
+              files:
+                - path: "environments/*/config.json"
+
+  # Strategy for progressive rollout
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        # Deploy to dev first
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - dev
+          maxUpdate: 100%
+        # Then staging with verification
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - staging
+          maxUpdate: 1
+        # Finally production with careful rollout
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - prod
+          maxUpdate: 1
+
+  template:
+    metadata:
+      name: 'env-{{path.basename}}'
+      namespace: argocd
+      labels:
+        app.kubernetes.io/name: '{{path.basename}}-environment'
+        app.kubernetes.io/part-of: gitops-platform
+        app.kubernetes.io/component: environment
+        app.kubernetes.io/managed-by: applicationset
+        environment: '{{path.basename}}'
+      annotations:
+        argocd.argoproj.io/sync-wave: "0"
+        notifications.argoproj.io/subscribe.on-sync-succeeded.slack: '{{path.basename}}-deployments'
+        notifications.argoproj.io/subscribe.on-sync-failed.slack: '{{path.basename}}-alerts'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+
+    spec:
+      project: applications
+
+      source:
+        repoURL: https://github.com/sharankumarreddyk/kubeai-ops.git
+        targetRevision: HEAD
+        path: '{{path}}'
+
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{path.basename}}'
+
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          - CreateNamespace=true
+          - PrunePropagationPolicy=foreground
+          - PruneLast=true
+          - ApplyOutOfSyncOnly=true
+          - Validate=true
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+
+      ignoreDifferences:
+        - group: apps
+          kind: Deployment
+          jsonPointers:
+            - /spec/replicas
+        - group: ''
+          kind: Service
+          jsonPointers:
+            - /spec/clusterIP
+
+      revisionHistoryLimit: 10
+
+      info:
+        - name: Environment
+          value: '{{path.basename}}'
+        - name: Path
+          value: '{{path}}'
+
+  syncPolicy:
+    preserveResourcesOnDeletion: false
+
+  # Go template for advanced templating
+  goTemplate: true
+  goTemplateOptions:
+    - "missingkey=error"

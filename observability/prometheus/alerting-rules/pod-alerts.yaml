@@ -1,0 +1,183 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: pod-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: alert-rules
+    prometheus: main
+spec:
+  groups:
+    - name: pod-alerts
+      rules:
+        # PodCrashLooping: restarts > 3 in 15m
+        - alert: PodCrashLooping
+          expr: |
+            increase(kube_pod_container_status_restarts_total[15m]) > 3
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is crash looping"
+            description: |
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} has restarted {{ $value | printf "%.0f" }} times in the last 15 minutes.
+              Container: {{ $labels.container }}
+              This indicates the application is failing to start or crashing shortly after startup.
+            runbook_url: "https://runbooks.example.com/pod-crash-looping"
+
+        # PodNotReady: not ready for > 5m
+        - alert: PodNotReady
+          expr: |
+            sum by (namespace, pod) (
+              max by (namespace, pod) (kube_pod_status_phase{phase=~"Pending|Unknown"}) * on (namespace, pod) group_left(owner_kind) topk by (namespace, pod) (1, max by (namespace, pod, owner_kind) (kube_pod_owner{owner_kind!="Job"}))
+            ) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is not ready"
+            description: |
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} has been in a non-ready state for more than 5 minutes.
+              This could indicate issues with image pulling, resource constraints, or failed health checks.
+            runbook_url: "https://runbooks.example.com/pod-not-ready"
+
+        # PodOOMKilled: OOMKilled in last 5m
+        - alert: PodOOMKilled
+          expr: |
+            (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1)
+            and on (namespace, pod, container)
+            (increase(kube_pod_container_status_restarts_total[5m]) > 0)
+          for: 0m
+          labels:
+            severity: critical
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} was OOMKilled"
+            description: |
+              Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} was terminated due to Out Of Memory.
+              Current memory limit may be insufficient for the workload. Consider increasing memory limits or investigating memory leaks.
+            runbook_url: "https://runbooks.example.com/pod-oom-killed"
+
+        # ContainerHighCPU: > 90% for 15m
+        - alert: ContainerHighCPU
+          expr: |
+            (
+              sum by (namespace, pod, container) (rate(container_cpu_usage_seconds_total{container!="", container!="POD"}[5m]))
+              /
+              sum by (namespace, pod, container) (kube_pod_container_resource_limits{resource="cpu"})
+            ) * 100 > 90
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} has high CPU usage"
+            description: |
+              Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} is using {{ $value | printf "%.1f" }}% of its CPU limit.
+              High CPU usage sustained for 15 minutes may indicate need for horizontal scaling or CPU limit adjustment.
+            runbook_url: "https://runbooks.example.com/container-high-cpu"
+
+        # ContainerHighMemory: > 90% for 15m
+        - alert: ContainerHighMemory
+          expr: |
+            (
+              sum by (namespace, pod, container) (container_memory_working_set_bytes{container!="", container!="POD"})
+              /
+              sum by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"})
+            ) * 100 > 90
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: resource-utilization
+          annotations:
+            summary: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} has high memory usage"
+            description: |
+              Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} is using {{ $value | printf "%.1f" }}% of its memory limit.
+              High memory usage may lead to OOMKilled events. Consider increasing memory limits or investigating memory leaks.
+            runbook_url: "https://runbooks.example.com/container-high-memory"
+
+        # PodStuckTerminating: terminating > 10m
+        - alert: PodStuckTerminating
+          expr: |
+            (
+              kube_pod_deletion_timestamp > 0
+              and
+              (time() - kube_pod_deletion_timestamp) > 600
+            )
+          for: 0m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is stuck terminating"
+            description: |
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} has been in terminating state for more than 10 minutes.
+              This may be caused by finalizers, volume unmount issues, or preStop hooks taking too long.
+              Consider checking for stuck finalizers or forcefully deleting the pod.
+            runbook_url: "https://runbooks.example.com/pod-stuck-terminating"
+
+        # PodHighRestartCount: > 5 restarts in 1h
+        - alert: PodHighRestartCount
+          expr: |
+            increase(kube_pod_container_status_restarts_total[1h]) > 5
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} has high restart count"
+            description: |
+              Pod {{ $labels.namespace }}/{{ $labels.pod }} container {{ $labels.container }} has restarted {{ $value | printf "%.0f" }} times in the last hour.
+              Frequent restarts indicate instability that should be investigated.
+            runbook_url: "https://runbooks.example.com/pod-high-restart-count"
+
+        # Additional useful pod alerts
+        - alert: PodContainerWaiting
+          expr: |
+            sum by (namespace, pod, container, reason) (kube_pod_container_status_waiting_reason{reason!="ContainerCreating"}) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} is waiting"
+            description: |
+              Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} has been in waiting state for more than 5 minutes.
+              Reason: {{ $labels.reason }}
+              This could indicate image pull issues, configuration errors, or resource constraints.
+            runbook_url: "https://runbooks.example.com/pod-container-waiting"
+
+        - alert: PodImagePullBackOff
+          expr: |
+            sum by (namespace, pod, container) (kube_pod_container_status_waiting_reason{reason="ImagePullBackOff"}) > 0
+          for: 3m
+          labels:
+            severity: warning
+            team: platform
+            service: kubernetes
+            category: pod-health
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is in ImagePullBackOff"
+            description: |
+              Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} cannot pull its image.
+              Check if the image exists, credentials are correct, and the registry is accessible.
+            runbook_url: "https://runbooks.example.com/pod-image-pull-backoff"

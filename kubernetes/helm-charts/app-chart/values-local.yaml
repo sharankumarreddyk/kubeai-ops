@@ -1,0 +1,87 @@
+# Local development values
+# Usage: helm install my-app . -f values.yaml -f values-local.yaml
+
+replicaCount: 1
+
+image:
+  pullPolicy: Never
+
+# Minimal resources for local development
+resources:
+  limits:
+    cpu: 200m
+    memory: 256Mi
+  requests:
+    cpu: 50m
+    memory: 64Mi
+
+# Simplified probes for faster startup
+livenessProbe:
+  enabled: true
+  initialDelaySeconds: 10
+  periodSeconds: 10
+
+readinessProbe:
+  enabled: true
+  initialDelaySeconds: 5
+  periodSeconds: 5
+
+startupProbe:
+  enabled: false
+
+# No autoscaling locally
+autoscaling:
+  enabled: false
+
+# No PDB locally
+pdb:
+  enabled: false
+
+# Service as NodePort for local access
+service:
+  type: NodePort
+
+# Ingress for local development
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+  hosts:
+    - host: localhost
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Relaxed security context for local dev
+podSecurityContext:
+  fsGroup: 1000
+  runAsNonRoot: false
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  runAsNonRoot: false
+
+# Local environment config
+configMap:
+  enabled: true
+  data:
+    APP_ENV: local
+    LOG_LEVEL: debug
+    DEBUG: "true"
+
+# Network policy disabled locally
+networkPolicy:
+  enabled: false
+
+# Fast rolling updates for dev
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 1
+
+# Quick termination
+terminationGracePeriodSeconds: 5

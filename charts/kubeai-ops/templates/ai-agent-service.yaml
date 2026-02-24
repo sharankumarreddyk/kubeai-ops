@@ -1,0 +1,26 @@
+{{- if .Values.aiAgent.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kubeai-ops.aiAgent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubeai-ops.aiAgent.labels" . | nindent 4 }}
+  {{- with .Values.aiAgent.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.aiAgent.service.type }}
+  ports:
+    - port: {{ .Values.aiAgent.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+    - port: 9090
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    {{- include "kubeai-ops.aiAgent.selectorLabels" . | nindent 4 }}
+{{- end }}

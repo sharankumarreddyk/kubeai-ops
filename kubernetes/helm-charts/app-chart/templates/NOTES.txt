@@ -1,0 +1,95 @@
+Thank you for installing {{ .Chart.Name }}!
+
+Your release is named: {{ .Release.Name }}
+
+== Application Information ==
+
+Application: {{ include "gitops-app.fullname" . }}
+Version: {{ .Chart.AppVersion }}
+Namespace: {{ .Release.Namespace }}
+
+== Access Information ==
+
+{{- if .Values.ingress.enabled }}
+The application is accessible via Ingress:
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else if contains "NodePort" .Values.service.type }}
+Get the application URL by running:
+  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "gitops-app.fullname" . }})
+  export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
+  echo http://$NODE_IP:$NODE_PORT
+{{- else if contains "LoadBalancer" .Values.service.type }}
+Get the application URL by running:
+  NOTE: It may take a few minutes for the LoadBalancer IP to be available.
+  export SERVICE_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} {{ include "gitops-app.fullname" . }} --template "{{"{{ range (index .status.loadBalancer.ingress 0) }}{{.}}{{ end }}"}}")
+  echo http://$SERVICE_IP:{{ .Values.service.port }}
+{{- else if contains "ClusterIP" .Values.service.type }}
+The application is accessible within the cluster:
+  Service: {{ include "gitops-app.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+
+To access from outside the cluster, run:
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "gitops-app.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+  Then visit: http://localhost:{{ .Values.service.port }}
+{{- end }}
+
+== Deployed Resources ==
+
+- Deployment: {{ include "gitops-app.fullname" . }}
+- Service: {{ include "gitops-app.fullname" . }} ({{ .Values.service.type }})
+{{- if .Values.serviceAccount.create }}
+- ServiceAccount: {{ include "gitops-app.serviceAccountName" . }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+- Ingress: {{ include "gitops-app.fullname" . }}
+{{- end }}
+{{- if .Values.autoscaling.enabled }}
+- HorizontalPodAutoscaler: {{ include "gitops-app.fullname" . }} ({{ .Values.autoscaling.minReplicas }}-{{ .Values.autoscaling.maxReplicas }} replicas)
+{{- end }}
+{{- if .Values.pdb.enabled }}
+- PodDisruptionBudget: {{ include "gitops-app.fullname" . }}
+{{- end }}
+{{- if include "gitops-app.createConfigMap" . }}
+- ConfigMap: {{ include "gitops-app.fullname" . }}
+{{- end }}
+{{- if include "gitops-app.createSecret" . }}
+- Secret: {{ include "gitops-app.fullname" . }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+- NetworkPolicy: {{ include "gitops-app.fullname" . }}
+{{- end }}
+
+== Useful Commands ==
+
+Check deployment status:
+  kubectl --namespace {{ .Release.Namespace }} get deployment {{ include "gitops-app.fullname" . }}
+
+View pods:
+  kubectl --namespace {{ .Release.Namespace }} get pods -l "app.kubernetes.io/name={{ include "gitops-app.name" . }},app.kubernetes.io/instance={{ .Release.Name }}"
+
+View logs:
+  kubectl --namespace {{ .Release.Namespace }} logs -l "app.kubernetes.io/name={{ include "gitops-app.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" -f
+
+Describe deployment:
+  kubectl --namespace {{ .Release.Namespace }} describe deployment {{ include "gitops-app.fullname" . }}
+
+{{- if .Values.autoscaling.enabled }}
+
+Check HPA status:
+  kubectl --namespace {{ .Release.Namespace }} get hpa {{ include "gitops-app.fullname" . }}
+{{- end }}
+
+== Configuration ==
+
+{{- if not .Values.autoscaling.enabled }}
+Replicas: {{ .Values.replicaCount }}
+{{- end }}
+Image: {{ include "gitops-app.image" . }}
+Resources:
+  Requests: CPU={{ .Values.resources.requests.cpu }}, Memory={{ .Values.resources.requests.memory }}
+  Limits: CPU={{ .Values.resources.limits.cpu }}, Memory={{ .Values.resources.limits.memory }}
+
+For more information, visit: {{ .Chart.Home }}

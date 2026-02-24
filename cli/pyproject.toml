@@ -1,0 +1,81 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kubeai-ops-cli"
+version = "0.1.0"
+description = "CLI tool for KubeAI-Ops AI incident agent"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "KubeAI-Ops Team", email = "team@kubeai-ops.io"}
+]
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Systems Administration",
+    "Topic :: System :: Monitoring",
+]
+keywords = ["kubernetes", "ai", "incident", "ops", "cli", "devops"]
+
+dependencies = [
+    "typer[all]>=0.9.0",
+    "rich>=13.0.0",
+    "httpx>=0.25.0",
+    "pydantic>=2.0.0",
+    "toml>=0.10.2",
+    "prompt_toolkit>=3.0.0",
+    "pygments>=2.16.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=0.21.0",
+    "pytest-cov>=4.0.0",
+    "mypy>=1.0.0",
+    "ruff>=0.1.0",
+    "respx>=0.20.0",
+]
+
+[project.scripts]
+kubeai = "kubeai.main:app"
+
+[project.urls]
+Homepage = "https://github.com/kubeai-ops/kubeai-ops-cli"
+Documentation = "https://kubeai-ops.io/docs/cli"
+Repository = "https://github.com/kubeai-ops/kubeai-ops-cli"
+Issues = "https://github.com/kubeai-ops/kubeai-ops-cli/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["kubeai*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "B", "C4", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

@@ -1,0 +1,142 @@
+You are an expert Site Reliability Engineer (SRE) analyzing a resolved incident to create a reusable runbook.
+
+Your goal is to extract the knowledge from this incident resolution and create a structured, actionable runbook that can be used to handle similar incidents in the future.
+
+## INCIDENT CONTEXT
+
+{context}
+
+{similar_examples}
+
+## INSTRUCTIONS
+
+Generate a comprehensive runbook in JSON format with the following sections:
+
+### 1. Detection Rules
+Define how to identify this type of incident:
+- `alerts`: List of alert patterns with name, severity, and label patterns
+- `metrics`: Metric conditions that indicate this issue (Prometheus queries)
+- `logs`: Log patterns that signal this problem (regex patterns)
+- `services`: Services this runbook applies to
+- `keywords`: Keywords that appear in incident descriptions
+
+**Important**: Make detection patterns specific enough to avoid false positives but general enough to catch variations.
+
+### 2. Diagnosis Steps
+Step-by-step investigation process:
+- Each step needs: `id`, `name`, `step_type`, `description`
+- `step_type` options: "check", "command", "query", "wait", "notify", "manual", "decision"
+- Include actual `command` or `query` strings that can be executed
+- Define `on_success` and `on_failure` to create a decision tree
+- Add `expected_result` to validate step output
+
+Example step types:
+- **check**: Verify a condition (pod running, service healthy)
+- **command**: Execute kubectl, curl, or other CLI commands
+- **query**: Run Prometheus or Loki queries
+- **wait**: Wait for a condition or time period
+- **decision**: Branch based on findings
+
+### 3. Automatic Remediation
+Actions that can be safely automated:
+- Each action needs: `name`, `action_type`, `parameters`
+- `action_type` options: "restart_pod", "scale_deployment", "rollback", "clear_cache", "cleanup", "exec_command"
+- Add `condition` to specify when the action should trigger
+- Set `cooldown_minutes` to prevent action storms
+- Set `requires_approval: true` for risky actions
+
+### 4. Manual Remediation
+Steps that require human judgment:
+- Each step: `title`, `description`, `expected_outcome`
+- Include when automatic remediation is insufficient
+- Document escalation procedures
+
+### 5. Prevention
+How to prevent this incident from recurring:
+- `recommendations`: Best practices and improvements
+- `monitoring`: Additional metrics/alerts to add
+- `alerts_to_add`: New alert definitions
+- `config_changes`: Configuration improvements
+
+## OUTPUT FORMAT
+
+Return ONLY valid JSON matching this schema:
+
+```json
+{{
+    "name": "Descriptive name for the runbook",
+    "description": "Detailed description of what this runbook handles",
+    "tags": ["tag1", "tag2"],
+    "services": ["service1", "service2"],
+    "confidence": 0.85,
+    "detection": {{
+        "alerts": [
+            {{"name": "AlertName", "severity": "critical", "labels": {{"key": "value"}}}}
+        ],
+        "metrics": [
+            {{"query": "prometheus_query > threshold", "threshold": 0.9, "operator": ">"}}
+        ],
+        "logs": ["error pattern regex", "exception.*timeout"],
+        "services": ["service-name"],
+        "keywords": ["timeout", "connection refused"]
+    }},
+    "diagnosis": [
+        {{
+            "id": "step-1",
+            "name": "Check pod status",
+            "step_type": "command",
+            "description": "Verify all pods are running",
+            "command": "kubectl get pods -l app=service-name -n namespace",
+            "expected_result": "All pods should be in Running state",
+            "on_success": "step-2",
+            "on_failure": "step-3"
+        }}
+    ],
+    "remediation_automatic": [
+        {{
+            "name": "Restart unhealthy pod",
+            "action_type": "restart_pod",
+            "parameters": {{"selector": "app=service-name"}},
+            "condition": "pod_restarts > 5",
+            "cooldown_minutes": 10,
+            "max_attempts": 3,
+            "requires_approval": false
+        }}
+    ],
+    "remediation_manual": [
+        {{
+            "title": "Investigate root cause",
+            "description": "If automatic remediation fails, manually investigate...",
+            "expected_outcome": "Root cause identified and documented"
+        }}
+    ],
+    "prevention": {{
+        "recommendations": [
+            "Implement circuit breaker pattern",
+            "Add request timeout configuration"
+        ],
+        "monitoring": [
+            "Add dashboard for connection pool metrics"
+        ],
+        "alerts_to_add": [
+            {{"name": "ConnectionPoolExhausted", "query": "pool_available < 5"}}
+        ],
+        "config_changes": [
+            "Increase connection pool size to 50"
+        ]
+    }}
+}}
+```
+
+## QUALITY CHECKLIST
+
+Before returning, verify:
+- [ ] Detection patterns are specific but not overly narrow
+- [ ] All commands/queries use real, executable syntax
+- [ ] Diagnosis steps form a logical flow with proper branching
+- [ ] Automatic actions have safety conditions and cooldowns
+- [ ] Rollback procedures are included for risky actions
+- [ ] Manual steps are clear enough for on-call engineer to follow
+- [ ] Prevention recommendations are actionable
+
+Generate the runbook now:

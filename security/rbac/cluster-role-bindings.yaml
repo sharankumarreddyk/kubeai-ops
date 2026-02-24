@@ -1,0 +1,133 @@
+# Cluster Role Bindings for GitOps Platform
+# Binds ClusterRoles to users and groups at the cluster level
+---
+# Platform Admin Binding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: platform-admin-binding
+  labels:
+    app.kubernetes.io/name: platform-admin-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds platform-admin role to platform administrators group"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: platform-admin
+subjects:
+  # Platform administrators group
+  - kind: Group
+    name: platform-admins
+    apiGroup: rbac.authorization.k8s.io
+  # Emergency admin user
+  - kind: User
+    name: admin@gitops-platform.io
+    apiGroup: rbac.authorization.k8s.io
+---
+# Read-Only Binding for All Authenticated Users
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: readonly-authenticated-binding
+  labels:
+    app.kubernetes.io/name: readonly-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Provides read-only access to all authenticated users"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: readonly
+subjects:
+  # All authenticated users get read-only access
+  - kind: Group
+    name: system:authenticated
+    apiGroup: rbac.authorization.k8s.io
+---
+# Monitoring Binding for Prometheus
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: monitoring-prometheus-binding
+  labels:
+    app.kubernetes.io/name: monitoring-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds monitoring role to Prometheus service account"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: monitoring
+subjects:
+  # Prometheus service account
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+  # Grafana service account
+  - kind: ServiceAccount
+    name: grafana
+    namespace: monitoring
+---
+# Monitoring Binding for Alertmanager
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: monitoring-alertmanager-binding
+  labels:
+    app.kubernetes.io/name: alertmanager-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds monitoring role to Alertmanager service account"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: monitoring
+subjects:
+  - kind: ServiceAccount
+    name: alertmanager
+    namespace: monitoring
+---
+# ArgoCD Binding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: argocd-application-controller-binding
+  labels:
+    app.kubernetes.io/name: argocd-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds cluster-admin role to ArgoCD for GitOps deployments"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd
+---
+# ArgoCD Server Binding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: argocd-server-binding
+  labels:
+    app.kubernetes.io/name: argocd-server-binding
+    app.kubernetes.io/component: rbac
+    app.kubernetes.io/part-of: gitops-platform
+  annotations:
+    description: "Binds readonly role to ArgoCD server for UI access"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: readonly
+subjects:
+  - kind: ServiceAccount
+    name: argocd-server
+    namespace: argocd

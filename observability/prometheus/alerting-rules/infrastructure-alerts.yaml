@@ -1,0 +1,531 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: infrastructure-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: alert-rules
+    prometheus: main
+spec:
+  groups:
+    - name: etcd-alerts
+      rules:
+        # EtcdHighNumberOfLeaderChanges
+        - alert: EtcdHighNumberOfLeaderChanges
+          expr: |
+            increase(etcd_server_leader_changes_seen_total[1h]) > 3
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: etcd
+            category: etcd-health
+          annotations:
+            summary: "etcd {{ $labels.instance }} has seen {{ $value }} leader changes in 1h"
+            description: |
+              etcd instance {{ $labels.instance }} has seen {{ $value | printf "%.0f" }} leader changes in the last hour.
+              Frequent leader elections may indicate network issues, overloaded nodes, or cluster instability.
+            runbook_url: "https://runbooks.example.com/etcd-high-leader-changes"
+
+        - alert: EtcdHighNumberOfLeaderChangesCritical
+          expr: |
+            increase(etcd_server_leader_changes_seen_total[1h]) > 10
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: etcd
+            category: etcd-health
+          annotations:
+            summary: "etcd {{ $labels.instance }} has critical leader change rate"
+            description: |
+              etcd instance {{ $labels.instance }} has seen {{ $value | printf "%.0f" }} leader changes in the last hour.
+              This is a critical rate indicating severe cluster instability. Immediate investigation required.
+            runbook_url: "https://runbooks.example.com/etcd-critical-leader-changes"
+
+        # EtcdNoLeader
+        - alert: EtcdNoLeader
+          expr: |
+            etcd_server_has_leader == 0
+          for: 1m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: etcd
+            category: etcd-health
+          annotations:
+            summary: "etcd {{ $labels.instance }} has no leader"
+            description: |
+              etcd instance {{ $labels.instance }} reports no leader.
+              The etcd cluster cannot accept writes without a leader. This is a critical condition affecting Kubernetes control plane.
+            runbook_url: "https://runbooks.example.com/etcd-no-leader"
+
+        - alert: EtcdInsufficientMembers
+          expr: |
+            count(etcd_server_has_leader == 1) < ((count(etcd_server_has_leader) + 1) / 2)
+          for: 3m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: etcd
+            category: etcd-health
+          annotations:
+            summary: "etcd cluster has insufficient members"
+            description: |
+              etcd cluster does not have enough members to maintain quorum.
+              Current healthy members: {{ $value }}
+              This will prevent the cluster from accepting writes if another member fails.
+            runbook_url: "https://runbooks.example.com/etcd-insufficient-members"
+
+        - alert: EtcdHighFsyncDuration
+          expr: |
+            histogram_quantile(0.99, rate(etcd_disk_wal_fsync_duration_seconds_bucket[5m])) > 0.5
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: etcd
+            category: etcd-health
+          annotations:
+            summary: "etcd {{ $labels.instance }} has high fsync duration"
+            description: |
+              etcd instance {{ $labels.instance }} has p99 WAL fsync duration of {{ $value | printf "%.3f" }} seconds.
+              This indicates slow disk I/O which can cause cluster instability.
+            runbook_url: "https://runbooks.example.com/etcd-high-fsync"
+
+        - alert: EtcdHighCommitDuration
+          expr: |
+            histogram_quantile(0.99, rate(etcd_disk_backend_commit_duration_seconds_bucket[5m])) > 0.25
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: etcd
+            category: etcd-health
+          annotations:
+            summary: "etcd {{ $labels.instance }} has high commit duration"
+            description: |
+              etcd instance {{ $labels.instance }} has p99 backend commit duration of {{ $value | printf "%.3f" }} seconds.
+              This may indicate disk I/O contention or insufficient disk performance.
+            runbook_url: "https://runbooks.example.com/etcd-high-commit-duration"
+
+    - name: kube-apiserver-alerts
+      rules:
+        # KubeAPIServerLatency
+        - alert: KubeAPIServerLatencyHigh
+          expr: |
+            histogram_quantile(0.99,
+              sum by (verb, resource, le) (rate(apiserver_request_duration_seconds_bucket{verb!~"CONNECT|WATCH"}[5m]))
+            ) > 1
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kube-apiserver
+            category: apiserver-health
+          annotations:
+            summary: "Kubernetes API server has high latency"
+            description: |
+              Kubernetes API server {{ $labels.verb }} requests for {{ $labels.resource }} have p99 latency of {{ $value | printf "%.2f" }} seconds.
+              This may indicate API server overload or etcd issues.
+            runbook_url: "https://runbooks.example.com/apiserver-high-latency"
+
+        - alert: KubeAPIServerLatencyCritical
+          expr: |
+            histogram_quantile(0.99,
+              sum by (verb, resource, le) (rate(apiserver_request_duration_seconds_bucket{verb!~"CONNECT|WATCH"}[5m]))
+            ) > 4
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kube-apiserver
+            category: apiserver-health
+          annotations:
+            summary: "Kubernetes API server has critical latency"
+            description: |
+              Kubernetes API server {{ $labels.verb }} requests for {{ $labels.resource }} have p99 latency of {{ $value | printf "%.2f" }} seconds.
+              Cluster operations will be severely impacted.
+            runbook_url: "https://runbooks.example.com/apiserver-critical-latency"
+
+        # KubeAPIServerErrors
+        - alert: KubeAPIServerErrors
+          expr: |
+            (
+              sum by (resource, verb) (rate(apiserver_request_total{code=~"5.."}[5m]))
+              /
+              sum by (resource, verb) (rate(apiserver_request_total[5m]))
+            ) * 100 > 5
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kube-apiserver
+            category: apiserver-health
+          annotations:
+            summary: "Kubernetes API server has high error rate"
+            description: |
+              Kubernetes API server {{ $labels.verb }} requests for {{ $labels.resource }} have {{ $value | printf "%.1f" }}% error rate.
+              Check API server logs for specific errors.
+            runbook_url: "https://runbooks.example.com/apiserver-errors"
+
+        - alert: KubeAPIServerDown
+          expr: |
+            up{job="kube-apiserver"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: kube-apiserver
+            category: apiserver-health
+          annotations:
+            summary: "Kubernetes API server {{ $labels.instance }} is down"
+            description: |
+              Kubernetes API server at {{ $labels.instance }} is not responding.
+              This affects cluster control plane availability.
+            runbook_url: "https://runbooks.example.com/apiserver-down"
+
+        - alert: KubeAPIServerCertExpiringSoon
+          expr: |
+            apiserver_client_certificate_expiration_seconds_count > 0
+            and
+            histogram_quantile(0.01, sum by (le) (rate(apiserver_client_certificate_expiration_seconds_bucket[5m]))) < 86400 * 30
+          for: 0m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: kube-apiserver
+            category: certificates
+          annotations:
+            summary: "API server client certificate expiring soon"
+            description: |
+              A client certificate used to authenticate to the API server will expire in less than 30 days.
+              Rotate the certificate before expiration to prevent authentication failures.
+            runbook_url: "https://runbooks.example.com/apiserver-cert-expiring"
+
+    - name: coredns-alerts
+      rules:
+        # CoreDNSLatency
+        - alert: CoreDNSLatencyHigh
+          expr: |
+            histogram_quantile(0.99,
+              sum by (server, zone, le) (rate(coredns_dns_request_duration_seconds_bucket[5m]))
+            ) > 0.1
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: coredns
+            category: dns-health
+          annotations:
+            summary: "CoreDNS has high latency"
+            description: |
+              CoreDNS server {{ $labels.server }} for zone {{ $labels.zone }} has p99 latency of {{ $value | printf "%.3f" }} seconds.
+              DNS resolution delays will affect all cluster services.
+            runbook_url: "https://runbooks.example.com/coredns-high-latency"
+
+        - alert: CoreDNSLatencyCritical
+          expr: |
+            histogram_quantile(0.99,
+              sum by (server, zone, le) (rate(coredns_dns_request_duration_seconds_bucket[5m]))
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: coredns
+            category: dns-health
+          annotations:
+            summary: "CoreDNS has critical latency"
+            description: |
+              CoreDNS server {{ $labels.server }} for zone {{ $labels.zone }} has p99 latency of {{ $value | printf "%.3f" }} seconds.
+              Severe DNS delays will cause application timeouts and failures.
+            runbook_url: "https://runbooks.example.com/coredns-critical-latency"
+
+        - alert: CoreDNSErrorsHigh
+          expr: |
+            (
+              sum by (server) (rate(coredns_dns_responses_total{rcode="SERVFAIL"}[5m]))
+              /
+              sum by (server) (rate(coredns_dns_responses_total[5m]))
+            ) * 100 > 5
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: coredns
+            category: dns-health
+          annotations:
+            summary: "CoreDNS has high error rate"
+            description: |
+              CoreDNS server {{ $labels.server }} has {{ $value | printf "%.1f" }}% SERVFAIL responses.
+              Check upstream DNS servers and CoreDNS configuration.
+            runbook_url: "https://runbooks.example.com/coredns-errors"
+
+        - alert: CoreDNSDown
+          expr: |
+            up{job="coredns"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: coredns
+            category: dns-health
+          annotations:
+            summary: "CoreDNS {{ $labels.instance }} is down"
+            description: |
+              CoreDNS at {{ $labels.instance }} is not responding.
+              DNS resolution for the cluster may be impaired.
+            runbook_url: "https://runbooks.example.com/coredns-down"
+
+    - name: ingress-alerts
+      rules:
+        # IngressHighLatency
+        - alert: IngressHighLatency
+          expr: |
+            histogram_quantile(0.99,
+              sum by (host, path, le) (rate(nginx_ingress_controller_request_duration_seconds_bucket[5m]))
+            ) > 2
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: ingress-nginx
+            category: ingress-health
+          annotations:
+            summary: "Ingress has high latency for {{ $labels.host }}{{ $labels.path }}"
+            description: |
+              Ingress controller has p99 latency of {{ $value | printf "%.2f" }} seconds for {{ $labels.host }}{{ $labels.path }}.
+              This affects user experience for all traffic through this ingress.
+            runbook_url: "https://runbooks.example.com/ingress-high-latency"
+
+        - alert: IngressHighLatencyCritical
+          expr: |
+            histogram_quantile(0.99,
+              sum by (host, path, le) (rate(nginx_ingress_controller_request_duration_seconds_bucket[5m]))
+            ) > 5
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: ingress-nginx
+            category: ingress-health
+          annotations:
+            summary: "Ingress has critical latency for {{ $labels.host }}{{ $labels.path }}"
+            description: |
+              Ingress controller has p99 latency of {{ $value | printf "%.2f" }} seconds for {{ $labels.host }}{{ $labels.path }}.
+              Users are experiencing severe delays.
+            runbook_url: "https://runbooks.example.com/ingress-critical-latency"
+
+        - alert: IngressHighErrorRate
+          expr: |
+            (
+              sum by (host) (rate(nginx_ingress_controller_requests{status=~"5.."}[5m]))
+              /
+              sum by (host) (rate(nginx_ingress_controller_requests[5m]))
+            ) * 100 > 5
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: ingress-nginx
+            category: ingress-health
+          annotations:
+            summary: "Ingress has high error rate for {{ $labels.host }}"
+            description: |
+              Ingress controller has {{ $value | printf "%.1f" }}% 5xx error rate for host {{ $labels.host }}.
+              Check backend service health.
+            runbook_url: "https://runbooks.example.com/ingress-high-error-rate"
+
+        - alert: IngressControllerDown
+          expr: |
+            up{job="ingress-nginx"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: ingress-nginx
+            category: ingress-health
+          annotations:
+            summary: "Ingress controller {{ $labels.instance }} is down"
+            description: |
+              Ingress controller at {{ $labels.instance }} is not responding.
+              External traffic routing may be impaired.
+            runbook_url: "https://runbooks.example.com/ingress-controller-down"
+
+    - name: certificate-alerts
+      rules:
+        # CertificateExpiringSoon (< 30d, < 7d)
+        - alert: CertificateExpiringSoon30d
+          expr: |
+            (
+              cert_exporter_cert_expires_in_seconds < 86400 * 30
+              and
+              cert_exporter_cert_expires_in_seconds > 86400 * 7
+            )
+          for: 1h
+          labels:
+            severity: warning
+            team: infrastructure
+            service: certificates
+            category: certificates
+          annotations:
+            summary: "Certificate {{ $labels.cn }} expires in less than 30 days"
+            description: |
+              Certificate {{ $labels.cn }} at {{ $labels.filepath }} expires in {{ $value | humanizeDuration }}.
+              Plan certificate renewal before expiration.
+            runbook_url: "https://runbooks.example.com/certificate-expiring-30d"
+
+        - alert: CertificateExpiringSoon7d
+          expr: |
+            cert_exporter_cert_expires_in_seconds < 86400 * 7
+            and
+            cert_exporter_cert_expires_in_seconds > 86400 * 1
+          for: 1h
+          labels:
+            severity: critical
+            team: infrastructure
+            service: certificates
+            category: certificates
+          annotations:
+            summary: "Certificate {{ $labels.cn }} expires in less than 7 days"
+            description: |
+              Certificate {{ $labels.cn }} at {{ $labels.filepath }} expires in {{ $value | humanizeDuration }}.
+              Immediate action required to renew certificate.
+            runbook_url: "https://runbooks.example.com/certificate-expiring-7d"
+
+        - alert: CertificateExpired
+          expr: |
+            cert_exporter_cert_expires_in_seconds < 0
+          for: 0m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: certificates
+            category: certificates
+          annotations:
+            summary: "Certificate {{ $labels.cn }} has expired"
+            description: |
+              Certificate {{ $labels.cn }} at {{ $labels.filepath }} has expired.
+              Services using this certificate will fail TLS handshakes.
+            runbook_url: "https://runbooks.example.com/certificate-expired"
+
+        # Alternative using kube-cert-manager metrics
+        - alert: CertManagerCertExpiringSoon
+          expr: |
+            certmanager_certificate_expiration_timestamp_seconds - time() < 86400 * 7
+          for: 1h
+          labels:
+            severity: critical
+            team: infrastructure
+            service: cert-manager
+            category: certificates
+          annotations:
+            summary: "Certificate {{ $labels.name }} in {{ $labels.namespace }} expires soon"
+            description: |
+              Certificate {{ $labels.name }} in namespace {{ $labels.namespace }} expires in less than 7 days.
+              Check cert-manager logs for renewal issues.
+            runbook_url: "https://runbooks.example.com/cert-manager-expiring"
+
+        - alert: CertManagerCertNotReady
+          expr: |
+            certmanager_certificate_ready_status{condition="False"} == 1
+          for: 15m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: cert-manager
+            category: certificates
+          annotations:
+            summary: "Certificate {{ $labels.name }} in {{ $labels.namespace }} is not ready"
+            description: |
+              Certificate {{ $labels.name }} in namespace {{ $labels.namespace }} is not in Ready state.
+              Check cert-manager logs and certificate events for details.
+            runbook_url: "https://runbooks.example.com/cert-manager-not-ready"
+
+    - name: prometheus-alerts
+      rules:
+        - alert: PrometheusTargetDown
+          expr: |
+            up == 0
+          for: 10m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: prometheus
+            category: monitoring
+          annotations:
+            summary: "Prometheus target {{ $labels.job }}/{{ $labels.instance }} is down"
+            description: |
+              Prometheus cannot scrape {{ $labels.instance }} for job {{ $labels.job }}.
+              Metrics from this target are not being collected.
+            runbook_url: "https://runbooks.example.com/prometheus-target-down"
+
+        - alert: PrometheusConfigReloadFailed
+          expr: |
+            prometheus_config_last_reload_successful == 0
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: prometheus
+            category: monitoring
+          annotations:
+            summary: "Prometheus config reload failed"
+            description: |
+              Prometheus {{ $labels.instance }} failed to reload its configuration.
+              The current configuration may be outdated or invalid.
+            runbook_url: "https://runbooks.example.com/prometheus-config-reload-failed"
+
+        - alert: PrometheusStorageRunningFull
+          expr: |
+            (
+              prometheus_tsdb_storage_blocks_bytes
+              /
+              prometheus_tsdb_retention_limit_bytes
+            ) * 100 > 80
+          for: 1h
+          labels:
+            severity: warning
+            team: infrastructure
+            service: prometheus
+            category: monitoring
+          annotations:
+            summary: "Prometheus storage is filling up"
+            description: |
+              Prometheus {{ $labels.instance }} storage is {{ $value | printf "%.0f" }}% full.
+              Old data may be deleted earlier than expected.
+            runbook_url: "https://runbooks.example.com/prometheus-storage-full"
+
+        - alert: AlertmanagerConfigReloadFailed
+          expr: |
+            alertmanager_config_last_reload_successful == 0
+          for: 5m
+          labels:
+            severity: warning
+            team: infrastructure
+            service: alertmanager
+            category: monitoring
+          annotations:
+            summary: "Alertmanager config reload failed"
+            description: |
+              Alertmanager {{ $labels.instance }} failed to reload its configuration.
+              Alert routing may not be working as expected.
+            runbook_url: "https://runbooks.example.com/alertmanager-config-reload-failed"
+
+        - alert: AlertmanagerClusterDown
+          expr: |
+            count(up{job="alertmanager"}) < 2
+          for: 5m
+          labels:
+            severity: critical
+            team: infrastructure
+            service: alertmanager
+            category: monitoring
+          annotations:
+            summary: "Alertmanager cluster has insufficient members"
+            description: |
+              Alertmanager cluster has fewer than 2 healthy members.
+              Alert delivery may be impaired if the remaining instance fails.
+            runbook_url: "https://runbooks.example.com/alertmanager-cluster-down"

@@ -1,0 +1,179 @@
+# =============================================================================
+# Pod Security Standards - Baseline Namespace Configuration
+# =============================================================================
+#
+# This configuration enforces the "baseline" Pod Security Standard (PSS),
+# which provides a minimally restrictive policy that prevents known privilege
+# escalations while allowing ease of adoption for common containerized workloads.
+#
+# The baseline policy is intended for:
+#   - Application operators and developers of non-critical applications
+#   - Workloads that need some flexibility but still require basic protections
+#
+# The baseline policy allows:
+#   - Running as root (not recommended but allowed)
+#   - Using some capabilities (within limits)
+#   - hostPath volumes (with restrictions)
+#
+# The baseline policy disallows:
+#   - Privileged containers
+#   - hostNetwork, hostPID, hostIPC
+#   - Adding dangerous capabilities
+#   - Mounting sensitive host paths
+#
+# Reference: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+# =============================================================================
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: baseline-workloads
+  labels:
+    # Enforce baseline policy - known privilege escalations rejected
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+
+    # Audit at restricted level to identify pods that could be hardened
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: latest
+
+    # Warn at restricted level to notify users of hardening opportunities
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: latest
+
+    # Custom labels for identification
+    security-level: baseline
+    environment: staging
+  annotations:
+    description: |
+      Namespace for workloads requiring baseline security standards.
+      Provides protection against known privilege escalations while
+      allowing common containerized workload patterns.
+    security-policy: |
+      This namespace enforces:
+      - Privileged mode is disallowed
+      - Host namespaces are disallowed
+      - Adding dangerous capabilities is disallowed
+      - HostPath volumes are restricted
+
+      This namespace allows (but warns against):
+      - Running as root
+      - Privilege escalation (warn only)
+      - Additional capabilities within baseline limits
+
+---
+# ResourceQuota for baseline namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: baseline-resource-quota
+  namespace: baseline-workloads
+spec:
+  hard:
+    pods: "100"
+    requests.cpu: "50"
+    requests.memory: 100Gi
+    limits.cpu: "100"
+    limits.memory: 200Gi
+    persistentvolumeclaims: "50"
+    requests.storage: 500Gi
+    services: "50"
+    services.loadbalancers: "5"
+    services.nodeports: "10"
+
+---
+# LimitRange for baseline namespace (more permissive than restricted)
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: baseline-limit-range
+  namespace: baseline-workloads
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "1"
+        memory: 1Gi
+      defaultRequest:
+        cpu: "200m"
+        memory: 256Mi
+      max:
+        cpu: "8"
+        memory: 16Gi
+      min:
+        cpu: "50m"
+        memory: 64Mi
+    - type: PersistentVolumeClaim
+      max:
+        storage: 100Gi
+      min:
+        storage: 1Gi
+
+---
+# NetworkPolicy - less restrictive than restricted namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: baseline-workloads
+spec:
+  # Apply to all pods
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  # Deny all ingress by default
+  ingress: []
+
+---
+# Allow ingress from within the same namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: baseline-workloads
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+
+---
+# Allow DNS egress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: baseline-workloads
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+---
+# Allow egress to external services (HTTPS)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-https-egress
+  namespace: baseline-workloads
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 443

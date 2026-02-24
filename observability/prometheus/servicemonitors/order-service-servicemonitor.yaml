@@ -1,0 +1,194 @@
+# ServiceMonitor for Order Service
+# Configures Prometheus to scrape metrics from the Order Service
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: order-service
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: order-service
+    app.kubernetes.io/component: servicemonitor
+    team: orders
+    release: prometheus
+spec:
+  # Job label for Prometheus
+  jobLabel: order-service
+
+  # Selector for the service to monitor
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-service
+      app.kubernetes.io/component: api
+
+  # Namespace selector - monitor services in these namespaces
+  namespaceSelector:
+    matchNames:
+      - default
+      - order-service
+      - orders
+      - production
+      - staging
+      - development
+
+  # Endpoint configuration
+  endpoints:
+    # Primary metrics endpoint
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      # Honor labels from the target
+      honorLabels: true
+      honorTimestamps: true
+
+      # Relabel configurations
+      relabelings:
+        # Add cluster label
+        - sourceLabels: []
+          targetLabel: cluster
+          replacement: primary
+
+        # Add environment label from namespace
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: (production|staging|development)
+          replacement: $1
+
+        # Fallback environment label
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: environment
+          regex: '(order-service|orders|default)'
+          replacement: 'development'
+
+        # Keep kubernetes metadata labels
+        - sourceLabels: [__meta_kubernetes_pod_label_app_kubernetes_io_version]
+          targetLabel: version
+
+        # Add service name label
+        - sourceLabels: [__meta_kubernetes_service_name]
+          targetLabel: service
+
+        # Add pod name label
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+        # Add node name label
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: node
+
+        # Add team label
+        - sourceLabels: []
+          targetLabel: team
+          replacement: orders
+
+      # Metric relabel configurations
+      metricRelabelings:
+        # Drop verbose Go runtime metrics
+        - sourceLabels: [__name__]
+          regex: 'go_gc_.*'
+          action: drop
+
+        - sourceLabels: [__name__]
+          regex: 'go_memstats_.*'
+          action: drop
+
+        # Drop Prometheus internal metrics
+        - sourceLabels: [__name__]
+          regex: 'promhttp_.*'
+          action: drop
+
+        # Add component label
+        - sourceLabels: []
+          targetLabel: component
+          replacement: order-service
+
+        # Normalize order ID in paths to reduce cardinality
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/orders/[a-zA-Z0-9-]+'
+          targetLabel: path
+          replacement: '/api/v1/orders/:id'
+
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/orders/[a-zA-Z0-9-]+/items'
+          targetLabel: path
+          replacement: '/api/v1/orders/:id/items'
+
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/orders/[a-zA-Z0-9-]+/status'
+          targetLabel: path
+          replacement: '/api/v1/orders/:id/status'
+
+        # Normalize customer ID in paths
+        - sourceLabels: [path]
+          regex: '/api/v[0-9]+/customers/[a-zA-Z0-9-]+/orders'
+          targetLabel: path
+          replacement: '/api/v1/customers/:id/orders'
+
+        # Drop metrics with high cardinality labels
+        - sourceLabels: [order_id]
+          regex: '.+'
+          action: labeldrop
+
+        # Keep only important status codes
+        - sourceLabels: [status_code]
+          regex: '(2..|4..|5..)'
+          action: keep
+
+        # Rename service-specific metrics for consistency
+        - sourceLabels: [__name__]
+          regex: 'order_service_(.*)'
+          targetLabel: __name__
+          replacement: 'orders_$1'
+
+    # gRPC metrics endpoint (if service exposes gRPC)
+    - port: grpc
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http
+
+      relabelings:
+        - sourceLabels: []
+          targetLabel: protocol
+          replacement: grpc
+
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
+
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+
+      metricRelabelings:
+        # Keep only gRPC metrics
+        - sourceLabels: [__name__]
+          regex: 'grpc_.*'
+          action: keep
+
+        # Add component label
+        - sourceLabels: []
+          targetLabel: component
+          replacement: order-service
+
+  # Target labels from service
+  targetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+    - app.kubernetes.io/component
+
+  # Pod target labels
+  podTargetLabels:
+    - app.kubernetes.io/name
+    - app.kubernetes.io/version
+
+  # Sample limit per scrape
+  sampleLimit: 15000
+
+  # Target limit
+  targetLimit: 100
+
+  # Label limits
+  labelLimit: 50
+  labelNameLengthLimit: 256
+  labelValueLengthLimit: 2048

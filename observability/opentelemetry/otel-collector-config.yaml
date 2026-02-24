@@ -1,0 +1,414 @@
+# OpenTelemetry Collector Configuration
+# This file defines the complete collector pipeline for traces, metrics, and logs
+
+receivers:
+  # OTLP receiver for traces, metrics, and logs
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        max_recv_msg_size_mib: 4
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins:
+            - "http://*"
+            - "https://*"
+
+  # Prometheus receiver for scraping metrics
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: 'otel-collector'
+          scrape_interval: 15s
+          static_configs:
+            - targets: ['localhost:8888']
+        - job_name: 'kubernetes-pods'
+          kubernetes_sd_configs:
+            - role: pod
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+              action: keep
+              regex: true
+            - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+              action: replace
+              target_label: __metrics_path__
+              regex: (.+)
+            - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+              action: replace
+              regex: ([^:]+)(?::\d+)?;(\d+)
+              replacement: $$1:$$2
+              target_label: __address__
+            - action: labelmap
+              regex: __meta_kubernetes_pod_label_(.+)
+            - source_labels: [__meta_kubernetes_namespace]
+              action: replace
+              target_label: namespace
+            - source_labels: [__meta_kubernetes_pod_name]
+              action: replace
+              target_label: pod
+
+  # Jaeger receiver for legacy support
+  jaeger:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:14250
+      thrift_http:
+        endpoint: 0.0.0.0:14268
+      thrift_compact:
+        endpoint: 0.0.0.0:6831
+      thrift_binary:
+        endpoint: 0.0.0.0:6832
+
+  # Zipkin receiver for legacy support
+  zipkin:
+    endpoint: 0.0.0.0:9411
+
+  # Kubernetes cluster receiver for cluster-level metrics
+  k8s_cluster:
+    auth_type: serviceAccount
+    collection_interval: 30s
+    node_conditions_to_report:
+      - Ready
+      - MemoryPressure
+      - DiskPressure
+      - PIDPressure
+    allocatable_types_to_report:
+      - cpu
+      - memory
+      - storage
+
+  # Kubernetes events receiver
+  k8s_events:
+    auth_type: serviceAccount
+    namespaces: []  # Empty means all namespaces
+
+  # Host metrics receiver (optional - for node-level metrics)
+  hostmetrics:
+    collection_interval: 30s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      disk:
+      filesystem:
+      network:
+      load:
+      paging:
+      processes:
+
+processors:
+  # Batch processor for efficient data transmission
+  batch:
+    timeout: 10s
+    send_batch_size: 10000
+    send_batch_max_size: 11000
+
+  # Memory limiter to prevent OOM
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Resource processor for adding common attributes
+  resource:
+    attributes:
+      - key: cluster.name
+        value: "${CLUSTER_NAME}"
+        action: upsert
+      - key: deployment.environment
+        value: "${ENVIRONMENT}"
+        action: upsert
+      - key: service.instance.id
+        from_attribute: k8s.pod.uid
+        action: insert
+
+  # Attributes processor for service name extraction
+  attributes:
+    actions:
+      - key: service.name
+        from_attribute: k8s.deployment.name
+        action: insert
+      - key: service.name
+        from_attribute: k8s.statefulset.name
+        action: insert
+      - key: service.name
+        from_attribute: k8s.daemonset.name
+        action: insert
+      - key: service.namespace
+        from_attribute: k8s.namespace.name
+        action: insert
+
+  # Kubernetes attributes processor for pod metadata
+  k8sattributes:
+    auth_type: serviceAccount
+    passthrough: false
+    filter:
+      node_from_env_var: KUBE_NODE_NAME
+    extract:
+      metadata:
+        - k8s.pod.name
+        - k8s.pod.uid
+        - k8s.deployment.name
+        - k8s.statefulset.name
+        - k8s.daemonset.name
+        - k8s.job.name
+        - k8s.cronjob.name
+        - k8s.namespace.name
+        - k8s.node.name
+        - k8s.pod.start_time
+        - k8s.container.name
+      labels:
+        - tag_name: app
+          key: app
+          from: pod
+        - tag_name: version
+          key: version
+          from: pod
+        - tag_name: app.kubernetes.io/name
+          key: app.kubernetes.io/name
+          from: pod
+        - tag_name: app.kubernetes.io/version
+          key: app.kubernetes.io/version
+          from: pod
+      annotations:
+        - tag_name: owner
+          key: owner
+          from: namespace
+    pod_association:
+      - sources:
+          - from: resource_attribute
+            name: k8s.pod.ip
+      - sources:
+          - from: resource_attribute
+            name: k8s.pod.uid
+      - sources:
+          - from: connection
+
+  # Filter processor for dropping unwanted spans
+  filter:
+    error_mode: ignore
+    traces:
+      span:
+        # Drop health check spans
+        - 'attributes["http.route"] == "/health"'
+        - 'attributes["http.route"] == "/healthz"'
+        - 'attributes["http.route"] == "/readyz"'
+        - 'attributes["http.route"] == "/livez"'
+        - 'attributes["http.target"] == "/health"'
+        - 'attributes["http.target"] == "/healthz"'
+        - 'attributes["http.target"] == "/metrics"'
+        # Drop internal spans
+        - 'name == "internal"'
+        - 'IsMatch(name, "^internal\\..*")'
+    metrics:
+      metric:
+        # Drop high-cardinality metrics
+        - 'name == "go_gc_duration_seconds"'
+    logs:
+      log_record:
+        # Drop debug logs in production
+        - 'severity_number < SEVERITY_NUMBER_INFO and resource.attributes["deployment.environment"] == "production"'
+
+  # Probabilistic sampler for high volume scenarios
+  probabilistic_sampler:
+    sampling_percentage: 100  # Adjust based on volume (e.g., 10 for 10%)
+    hash_seed: 22
+
+  # Tail sampling for intelligent sampling based on trace characteristics
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 100000
+    expected_new_traces_per_sec: 1000
+    policies:
+      # Always sample errors
+      - name: errors-policy
+        type: status_code
+        status_code:
+          status_codes:
+            - ERROR
+      # Always sample slow traces
+      - name: latency-policy
+        type: latency
+        latency:
+          threshold_ms: 1000
+      # Sample a percentage of successful traces
+      - name: probabilistic-policy
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 10
+      # Always sample traces with specific attributes
+      - name: important-traces
+        type: string_attribute
+        string_attribute:
+          key: importance
+          values:
+            - high
+            - critical
+
+  # Transform processor for log-trace correlation
+  transform:
+    log_statements:
+      - context: log
+        statements:
+          - set(attributes["trace_id"], trace_id.string) where trace_id != nil
+          - set(attributes["span_id"], span_id.string) where span_id != nil
+          - set(attributes["trace_flags"], flags) where flags != 0
+
+exporters:
+  # OTLP exporter for traces (to Tempo/Jaeger)
+  otlp:
+    endpoint: "${TEMPO_ENDPOINT:tempo.observability.svc.cluster.local:4317}"
+    tls:
+      insecure: true
+    headers:
+      X-Scope-OrgID: "${TENANT_ID:default}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+  # OTLP/HTTP exporter (alternative)
+  otlphttp:
+    endpoint: "${TEMPO_HTTP_ENDPOINT:http://tempo.observability.svc.cluster.local:4318}"
+    tls:
+      insecure: true
+
+  # Prometheus Remote Write for metrics
+  prometheusremotewrite:
+    endpoint: "${PROMETHEUS_REMOTE_WRITE_ENDPOINT:http://prometheus.observability.svc.cluster.local:9090/api/v1/write}"
+    tls:
+      insecure: true
+    headers:
+      X-Scope-OrgID: "${TENANT_ID:default}"
+    resource_to_telemetry_conversion:
+      enabled: true
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+
+  # Loki exporter for logs
+  loki:
+    endpoint: "${LOKI_ENDPOINT:http://loki.observability.svc.cluster.local:3100/loki/api/v1/push}"
+    headers:
+      X-Scope-OrgID: "${TENANT_ID:default}"
+    labels:
+      attributes:
+        severity: ""
+        service.name: "service_name"
+        service.namespace: "service_namespace"
+        k8s.namespace.name: "namespace"
+        k8s.pod.name: "pod"
+        k8s.container.name: "container"
+      resource:
+        deployment.environment: "environment"
+        cluster.name: "cluster"
+    # Enable trace context in logs for correlation
+    format: json
+
+  # Debug exporter for troubleshooting
+  debug:
+    verbosity: detailed
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+extensions:
+  # Health check extension
+  health_check:
+    endpoint: 0.0.0.0:13133
+    path: /health
+    check_collector_pipeline:
+      enabled: true
+      interval: 5m
+      exporter_failure_threshold: 5
+
+  # Performance profiling extension
+  pprof:
+    endpoint: 0.0.0.0:1777
+
+  # zPages extension for debugging
+  zpages:
+    endpoint: 0.0.0.0:55679
+
+  # Memory ballast extension (deprecated but useful for GC tuning)
+  memory_ballast:
+    size_mib: 165
+
+service:
+  extensions:
+    - health_check
+    - pprof
+    - zpages
+    - memory_ballast
+
+  pipelines:
+    # Traces pipeline
+    traces:
+      receivers:
+        - otlp
+        - jaeger
+        - zipkin
+      processors:
+        - memory_limiter
+        - k8sattributes
+        - resource
+        - attributes
+        - filter
+        - tail_sampling
+        - batch
+      exporters:
+        - otlp
+        # - debug  # Uncomment for troubleshooting
+
+    # Metrics pipeline
+    metrics:
+      receivers:
+        - otlp
+        - prometheus
+        - k8s_cluster
+        - hostmetrics
+      processors:
+        - memory_limiter
+        - k8sattributes
+        - resource
+        - attributes
+        - filter
+        - batch
+      exporters:
+        - prometheusremotewrite
+        # - debug  # Uncomment for troubleshooting
+
+    # Logs pipeline
+    logs:
+      receivers:
+        - otlp
+        - k8s_events
+      processors:
+        - memory_limiter
+        - k8sattributes
+        - resource
+        - attributes
+        - transform
+        - filter
+        - batch
+      exporters:
+        - loki
+        # - debug  # Uncomment for troubleshooting
+
+  telemetry:
+    logs:
+      level: info
+      encoding: json
+      output_paths:
+        - stdout
+    metrics:
+      level: detailed
+      address: 0.0.0.0:8888

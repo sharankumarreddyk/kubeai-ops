@@ -1,0 +1,538 @@
+# OpenTelemetry Collector Helm Values
+# For use with: helm install otel-collector open-telemetry/opentelemetry-collector
+#
+# This configuration deploys the collector in two modes:
+# 1. Deployment mode (gateway): Centralized collector for aggregation
+# 2. DaemonSet mode (agent): Per-node collector for local collection
+
+# Mode configuration
+# Options: deployment, daemonset, statefulset, sidecar
+mode: deployment
+
+# For gateway deployment (centralized collector)
+replicaCount: 2
+
+# Image configuration
+image:
+  repository: otel/opentelemetry-collector-contrib
+  tag: "0.96.0"
+  pullPolicy: IfNotPresent
+
+# Full name override
+fullnameOverride: otel-collector
+
+# Namespace
+namespaceOverride: observability
+
+# Service account configuration
+serviceAccount:
+  create: true
+  name: otel-collector
+  annotations: {}
+
+# Cluster role configuration for k8s receivers
+clusterRole:
+  create: true
+  name: otel-collector
+  rules:
+    - apiGroups: [""]
+      resources:
+        - pods
+        - namespaces
+        - nodes
+        - nodes/metrics
+        - nodes/stats
+        - services
+        - endpoints
+        - events
+      verbs: ["get", "list", "watch"]
+    - apiGroups: ["apps"]
+      resources:
+        - deployments
+        - replicasets
+        - statefulsets
+        - daemonsets
+      verbs: ["get", "list", "watch"]
+    - apiGroups: ["batch"]
+      resources:
+        - jobs
+        - cronjobs
+      verbs: ["get", "list", "watch"]
+    - nonResourceURLs:
+        - "/metrics"
+        - "/metrics/cadvisor"
+      verbs: ["get"]
+
+# Presets - enable common receiver configurations
+presets:
+  # Enable Kubernetes attributes processor
+  kubernetesAttributes:
+    enabled: true
+    extractAllPodLabels: true
+    extractAllPodAnnotations: false
+
+  # Enable Kubernetes cluster receiver for cluster-level metrics
+  clusterMetrics:
+    enabled: true
+    collectionInterval: 30s
+
+  # Enable Kubernetes events receiver
+  kubernetesEvents:
+    enabled: true
+
+  # Enable host metrics collection (for DaemonSet mode)
+  hostMetrics:
+    enabled: false  # Enable when using DaemonSet mode
+
+  # Enable kubelet metrics
+  kubeletMetrics:
+    enabled: false  # Enable when using DaemonSet mode
+
+# Configuration for the collector
+config:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+          max_recv_msg_size_mib: 4
+        http:
+          endpoint: 0.0.0.0:4318
+          cors:
+            allowed_origins:
+              - "http://*"
+              - "https://*"
+
+    jaeger:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:14250
+        thrift_http:
+          endpoint: 0.0.0.0:14268
+        thrift_compact:
+          endpoint: 0.0.0.0:6831
+        thrift_binary:
+          endpoint: 0.0.0.0:6832
+
+    zipkin:
+      endpoint: 0.0.0.0:9411
+
+    prometheus:
+      config:
+        scrape_configs:
+          - job_name: otel-collector
+            scrape_interval: 15s
+            static_configs:
+              - targets: ['localhost:8888']
+
+  processors:
+    batch:
+      timeout: 10s
+      send_batch_size: 10000
+      send_batch_max_size: 11000
+
+    memory_limiter:
+      check_interval: 1s
+      limit_mib: 512
+      spike_limit_mib: 128
+
+    resource:
+      attributes:
+        - key: cluster.name
+          value: "${CLUSTER_NAME}"
+          action: upsert
+        - key: deployment.environment
+          value: "${ENVIRONMENT}"
+          action: upsert
+
+    attributes:
+      actions:
+        - key: service.name
+          from_attribute: k8s.deployment.name
+          action: insert
+
+    filter:
+      error_mode: ignore
+      traces:
+        span:
+          - 'attributes["http.route"] == "/health"'
+          - 'attributes["http.route"] == "/healthz"'
+          - 'attributes["http.route"] == "/metrics"'
+
+    tail_sampling:
+      decision_wait: 10s
+      num_traces: 100000
+      policies:
+        - name: errors-policy
+          type: status_code
+          status_code:
+            status_codes:
+              - ERROR
+        - name: latency-policy
+          type: latency
+          latency:
+            threshold_ms: 1000
+        - name: probabilistic-policy
+          type: probabilistic
+          probabilistic:
+            sampling_percentage: 10
+
+    transform:
+      log_statements:
+        - context: log
+          statements:
+            - set(attributes["trace_id"], trace_id.string) where trace_id != nil
+            - set(attributes["span_id"], span_id.string) where span_id != nil
+
+  exporters:
+    otlp:
+      endpoint: "tempo.observability.svc.cluster.local:4317"
+      tls:
+        insecure: true
+
+    prometheusremotewrite:
+      endpoint: "http://prometheus-server.observability.svc.cluster.local:9090/api/v1/write"
+      tls:
+        insecure: true
+      resource_to_telemetry_conversion:
+        enabled: true
+
+    loki:
+      endpoint: "http://loki.observability.svc.cluster.local:3100/loki/api/v1/push"
+      labels:
+        attributes:
+          severity: ""
+          service.name: "service_name"
+          k8s.namespace.name: "namespace"
+          k8s.pod.name: "pod"
+        resource:
+          deployment.environment: "environment"
+      format: json
+
+    debug:
+      verbosity: detailed
+      sampling_initial: 5
+      sampling_thereafter: 200
+
+  extensions:
+    health_check:
+      endpoint: 0.0.0.0:13133
+
+    pprof:
+      endpoint: 0.0.0.0:1777
+
+    zpages:
+      endpoint: 0.0.0.0:55679
+
+  service:
+    extensions:
+      - health_check
+      - pprof
+      - zpages
+
+    pipelines:
+      traces:
+        receivers:
+          - otlp
+          - jaeger
+          - zipkin
+        processors:
+          - memory_limiter
+          - k8sattributes
+          - resource
+          - attributes
+          - filter
+          - tail_sampling
+          - batch
+        exporters:
+          - otlp
+
+      metrics:
+        receivers:
+          - otlp
+          - prometheus
+        processors:
+          - memory_limiter
+          - k8sattributes
+          - resource
+          - attributes
+          - filter
+          - batch
+        exporters:
+          - prometheusremotewrite
+
+      logs:
+        receivers:
+          - otlp
+        processors:
+          - memory_limiter
+          - k8sattributes
+          - resource
+          - attributes
+          - transform
+          - filter
+          - batch
+        exporters:
+          - loki
+
+    telemetry:
+      logs:
+        level: info
+        encoding: json
+      metrics:
+        level: detailed
+        address: 0.0.0.0:8888
+
+# Ports to expose
+ports:
+  otlp:
+    enabled: true
+    containerPort: 4317
+    servicePort: 4317
+    protocol: TCP
+    appProtocol: grpc
+  otlp-http:
+    enabled: true
+    containerPort: 4318
+    servicePort: 4318
+    protocol: TCP
+    appProtocol: http
+  jaeger-grpc:
+    enabled: true
+    containerPort: 14250
+    servicePort: 14250
+    protocol: TCP
+    appProtocol: grpc
+  jaeger-http:
+    enabled: true
+    containerPort: 14268
+    servicePort: 14268
+    protocol: TCP
+    appProtocol: http
+  jaeger-compact:
+    enabled: true
+    containerPort: 6831
+    servicePort: 6831
+    protocol: UDP
+  jaeger-binary:
+    enabled: true
+    containerPort: 6832
+    servicePort: 6832
+    protocol: UDP
+  zipkin:
+    enabled: true
+    containerPort: 9411
+    servicePort: 9411
+    protocol: TCP
+    appProtocol: http
+  metrics:
+    enabled: true
+    containerPort: 8888
+    servicePort: 8888
+    protocol: TCP
+    appProtocol: http
+  health:
+    enabled: true
+    containerPort: 13133
+    servicePort: 13133
+    protocol: TCP
+    appProtocol: http
+  zpages:
+    enabled: true
+    containerPort: 55679
+    servicePort: 55679
+    protocol: TCP
+
+# Resource configuration
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi
+  limits:
+    cpu: 1000m
+    memory: 512Mi
+
+# Pod security context
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container security context
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+
+# Liveness and readiness probes
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 13133
+  initialDelaySeconds: 15
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /health
+    port: 13133
+  initialDelaySeconds: 10
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# Environment variables
+extraEnvs:
+  - name: KUBE_NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName
+  - name: CLUSTER_NAME
+    valueFrom:
+      configMapKeyRef:
+        name: cluster-info
+        key: cluster-name
+        optional: true
+  - name: ENVIRONMENT
+    valueFrom:
+      configMapKeyRef:
+        name: cluster-info
+        key: environment
+        optional: true
+  - name: GOMAXPROCS
+    value: "2"
+  - name: GOMEMLIMIT
+    value: "460MiB"
+
+# Horizontal Pod Autoscaler
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+# Pod disruption budget
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Topology spread constraints
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: otel-collector
+
+# Anti-affinity
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+          topologyKey: kubernetes.io/hostname
+
+# Service configuration
+service:
+  type: ClusterIP
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8888"
+    prometheus.io/path: "/metrics"
+
+# ServiceMonitor for Prometheus Operator
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  metricsEndpoints:
+    - port: metrics
+      path: /metrics
+
+# Ingress configuration (disabled by default)
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "GRPC"
+  hosts:
+    - host: otel-collector.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          port: 4317
+  tls: []
+
+# Pod labels
+podLabels:
+  app.kubernetes.io/part-of: opentelemetry
+
+# Pod annotations
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8888"
+  prometheus.io/path: "/metrics"
+
+# Termination grace period
+terminationGracePeriodSeconds: 30
+
+# Node selector
+nodeSelector: {}
+
+# Tolerations
+tolerations: []
+
+---
+# Additional configuration for DaemonSet mode (agent)
+# To use: Create a separate release with mode: daemonset
+# helm install otel-collector-agent open-telemetry/opentelemetry-collector -f otel-collector-agent-values.yaml
+
+# Example agent configuration:
+# mode: daemonset
+#
+# presets:
+#   kubernetesAttributes:
+#     enabled: true
+#   hostMetrics:
+#     enabled: true
+#   kubeletMetrics:
+#     enabled: true
+#
+# config:
+#   exporters:
+#     otlp:
+#       endpoint: "otel-collector.observability.svc.cluster.local:4317"
+#       tls:
+#         insecure: true
+#
+# The agent forwards data to the gateway (deployment mode) for processing

@@ -1,0 +1,63 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-config-overrides
+  labels:
+    environment: dev
+data:
+  # Application Configuration
+  APP_ENV: "dev"
+  LOG_LEVEL: "DEBUG"
+  LOG_FORMAT: "json"
+  DEBUG_MODE: "true"
+
+  # AWS Configuration
+  AWS_REGION: "us-east-1"
+
+  # Database Configuration
+  DB_HOST: "gitops-dev-postgres.cluster-xxxxx.us-east-1.rds.amazonaws.com"
+  DB_PORT: "5432"
+  DB_SSL_MODE: "require"
+  DB_MAX_CONNECTIONS: "20"
+  DB_IDLE_TIMEOUT: "300"
+
+  # Redis Configuration (ElastiCache)
+  REDIS_HOST: "gitops-dev-redis.xxxxx.ng.0001.use1.cache.amazonaws.com"
+  REDIS_PORT: "6379"
+  REDIS_SSL: "true"
+
+  # Service URLs
+  API_GATEWAY_URL: "http://api-gateway.gitops-dev.svc.cluster.local:8000"
+  ORDER_SERVICE_URL: "http://order-service.gitops-dev.svc.cluster.local:8001"
+  USER_SERVICE_URL: "http://user-service.gitops-dev.svc.cluster.local:8002"
+  NOTIFICATION_SERVICE_URL: "http://notification-service.gitops-dev.svc.cluster.local:8003"
+  INVENTORY_SERVICE_URL: "http://inventory-service.gitops-dev.svc.cluster.local:8004"
+
+  # Message Queue Configuration (SQS)
+  SQS_QUEUE_PREFIX: "gitops-dev-"
+  ORDER_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/ACCOUNT_ID/gitops-dev-orders"
+  NOTIFICATION_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/ACCOUNT_ID/gitops-dev-notifications"
+
+  # S3 Configuration
+  S3_BUCKET_PREFIX: "gitops-dev-"
+  ASSETS_BUCKET: "gitops-dev-assets"
+
+  # Observability
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4317"
+  OTEL_SERVICE_NAME: "gitops-platform-dev"
+  METRICS_ENABLED: "true"
+  TRACING_ENABLED: "true"
+  TRACING_SAMPLE_RATE: "0.5"
+  PROMETHEUS_ENABLED: "true"
+
+  # Feature Flags
+  FEATURE_NEW_CHECKOUT: "true"
+  FEATURE_BETA_UI: "true"
+  FEATURE_EXPERIMENTAL: "false"
+
+  # Rate Limiting
+  RATE_LIMIT_REQUESTS_PER_SECOND: "100"
+  RATE_LIMIT_BURST: "200"
+
+  # CORS Configuration
+  CORS_ALLOWED_ORIGINS: "https://dev.gitops-platform.example.com,http://localhost:3000"

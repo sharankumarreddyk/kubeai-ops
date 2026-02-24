@@ -1,0 +1,138 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: argocd-cm
+    app.kubernetes.io/part-of: argocd
+data:
+  # Repository credentials
+  repositories: |
+    - url: https://github.com/sharankumarreddyk/kubeai-ops.git
+      type: git
+      name: gitops-platform
+    - url: https://charts.helm.sh/stable
+      type: helm
+      name: stable
+    - url: https://prometheus-community.github.io/helm-charts
+      type: helm
+      name: prometheus-community
+    - url: https://grafana.github.io/helm-charts
+      type: helm
+      name: grafana
+
+  # SSO Configuration (OIDC example)
+  url: https://argocd.example.com
+  dex.config: |
+    connectors:
+      - type: github
+        id: github
+        name: GitHub
+        config:
+          clientID: $dex.github.clientID
+          clientSecret: $dex.github.clientSecret
+          orgs:
+            - name: kubeai-ops
+
+  # RBAC Configuration
+  policy.default: role:readonly
+  policy.csv: |
+    # Admin group policies
+    p, role:admin, applications, *, */*, allow
+    p, role:admin, clusters, *, *, allow
+    p, role:admin, repositories, *, *, allow
+    p, role:admin, projects, *, *, allow
+    p, role:admin, accounts, *, *, allow
+    p, role:admin, gpgkeys, *, *, allow
+    p, role:admin, logs, get, */*, allow
+    p, role:admin, exec, create, */*, allow
+
+    # Developer group policies
+    p, role:developer, applications, get, */*, allow
+    p, role:developer, applications, sync, */*, allow
+    p, role:developer, applications, action/*, */*, allow
+    p, role:developer, logs, get, */*, allow
+    p, role:developer, repositories, get, *, allow
+    p, role:developer, projects, get, *, allow
+
+    # SRE group policies
+    p, role:sre, applications, *, */*, allow
+    p, role:sre, clusters, get, *, allow
+    p, role:sre, repositories, *, *, allow
+    p, role:sre, projects, get, *, allow
+    p, role:sre, logs, get, */*, allow
+    p, role:sre, exec, create, */*, allow
+
+    # Group bindings
+    g, sharankumarreddyk:admins, role:admin
+    g, sharankumarreddyk:developers, role:developer
+    g, sharankumarreddyk:sre, role:sre
+
+  # Application controller settings
+  application.instanceLabelKey: argocd.argoproj.io/instance
+  application.resourceTrackingMethod: annotation
+
+  # Resource exclusions
+  resource.exclusions: |
+    - apiGroups:
+        - tekton.dev
+      kinds:
+        - TaskRun
+        - PipelineRun
+    - apiGroups:
+        - cilium.io
+      kinds:
+        - CiliumIdentity
+      clusters:
+        - "*"
+
+  # Resource customizations
+  resource.customizations: |
+    networking.k8s.io/Ingress:
+      health.lua: |
+        hs = {}
+        hs.status = "Healthy"
+        return hs
+    argoproj.io/Rollout:
+      health.lua: |
+        function checkReplicasStatus(obj)
+          hs = {}
+          replicasCount = getNumberValueOrDefault(obj.spec.replicas, 1)
+          replicasStatus = getNumberValueOrDefault(obj.status.replicas, 0)
+          updatedReplicas = getNumberValueOrDefault(obj.status.updatedReplicas, 0)
+          availableReplicas = getNumberValueOrDefault(obj.status.availableReplicas, 0)
+
+          if updatedReplicas < replicasCount then
+            hs.status = "Progressing"
+            hs.message = "Waiting for roll out to finish: More replicas need to be updated"
+            return hs
+          end
+          if availableReplicas < updatedReplicas then
+            hs.status = "Progressing"
+            hs.message = "Waiting for roll out to finish: More replicas need to be available"
+            return hs
+          end
+          hs.status = "Healthy"
+          return hs
+        end
+
+        function getNumberValueOrDefault(field, default)
+          if field ~= nil then
+            return field
+          end
+          return default
+        end
+
+        hs = checkReplicasStatus(obj)
+        return hs
+
+  # Kustomize build options
+  kustomize.buildOptions: --enable-helm
+
+  # Health check settings
+  timeout.reconciliation: 180s
+  timeout.hard.reconciliation: 0s
+
+  # Status badge settings
+  statusbadge.enabled: "true"

@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: gitops-platform
+  labels:
+    app.kubernetes.io/name: order-service
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/version: "1.0.0"
+data:
+  # Application Configuration
+  APP_NAME: "order-service"
+  APP_ENV: "production"
+  LOG_LEVEL: "info"
+  LOG_FORMAT: "json"
+
+  # Server Configuration
+  SERVER_HOST: "0.0.0.0"
+  SERVER_PORT: "8001"
+  SERVER_WORKERS: "4"
+
+  # Database Configuration
+  DB_HOST: "postgres.database.svc.cluster.local"
+  DB_PORT: "5432"
+  DB_NAME: "orders"
+  DB_POOL_SIZE: "10"
+  DB_MAX_OVERFLOW: "20"
+  DB_POOL_TIMEOUT: "30"
+
+  # Redis Configuration
+  REDIS_HOST: "redis.cache.svc.cluster.local"
+  REDIS_PORT: "6379"
+  REDIS_DB: "0"
+  REDIS_POOL_SIZE: "10"
+
+  # Kafka Configuration
+  KAFKA_BOOTSTRAP_SERVERS: "kafka.messaging.svc.cluster.local:9092"
+  KAFKA_TOPIC_ORDERS: "orders"
+  KAFKA_CONSUMER_GROUP: "order-service"
+
+  # Service Discovery
+  NOTIFICATION_SERVICE_URL: "http://notification-service:8002"
+
+  # Health Check
+  HEALTH_CHECK_PATH: "/health"
+  READY_CHECK_PATH: "/ready"
+
+  # Metrics
+  METRICS_ENABLED: "true"
+  METRICS_PATH: "/metrics"
+  METRICS_PORT: "9090"
+
+  # Tracing
+  TRACING_ENABLED: "true"
+  TRACING_SAMPLE_RATE: "0.1"
+  JAEGER_AGENT_HOST: "jaeger-agent.observability.svc.cluster.local"
+  JAEGER_AGENT_PORT: "6831"
+
+  # Circuit Breaker
+  CIRCUIT_BREAKER_ENABLED: "true"
+  CIRCUIT_BREAKER_THRESHOLD: "5"
+  CIRCUIT_BREAKER_TIMEOUT: "30"

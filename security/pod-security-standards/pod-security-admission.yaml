@@ -1,0 +1,302 @@
+# =============================================================================
+# Pod Security Admission Configuration
+# =============================================================================
+#
+# This file contains the cluster-wide Pod Security Admission configuration
+# using ValidatingAdmissionPolicy (Kubernetes 1.26+) for PSS enforcement.
+#
+# Pod Security Admission (PSA) replaced PodSecurityPolicy (PSP) which was
+# deprecated in Kubernetes 1.21 and removed in 1.25.
+#
+# Configuration approaches:
+# 1. Namespace labels (simplest) - demonstrated in other files
+# 2. AdmissionConfiguration file (API server config)
+# 3. ValidatingAdmissionPolicy (programmatic, most flexible)
+#
+# This file includes:
+# - ValidatingAdmissionPolicy for custom PSS enforcement
+# - Cluster-level exemptions for system namespaces
+# - Warning configurations for policy violations
+#
+# Reference: https://kubernetes.io/docs/concepts/security/pod-security-admission/
+# =============================================================================
+
+---
+# AdmissionConfiguration for Pod Security Admission
+# This ConfigMap contains the configuration that would be passed to the API server
+# via --admission-control-config-file flag
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pod-security-admission-config
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: configuration
+data:
+  admission-config.yaml: |
+    apiVersion: apiserver.config.k8s.io/v1
+    kind: AdmissionConfiguration
+    plugins:
+      - name: PodSecurity
+        configuration:
+          apiVersion: pod-security.admission.config.k8s.io/v1
+          kind: PodSecurityConfiguration
+
+          # Default policy for namespaces without explicit labels
+          defaults:
+            enforce: "baseline"
+            enforce-version: "latest"
+            audit: "restricted"
+            audit-version: "latest"
+            warn: "restricted"
+            warn-version: "latest"
+
+          # Exemptions for system components
+          exemptions:
+            # Exempt specific usernames (service accounts)
+            usernames:
+              - system:serviceaccount:kube-system:*
+              - system:serviceaccount:argocd:*
+
+            # Exempt specific runtime class names
+            runtimeClasses:
+              - gvisor
+              - kata
+
+            # Exempt system namespaces from enforcement
+            namespaces:
+              - kube-system
+              - kube-public
+              - kube-node-lease
+              - cert-manager
+              - ingress-nginx
+              - monitoring
+              - argocd
+              - sealed-secrets
+
+---
+# ValidatingAdmissionPolicy for additional PSS enforcement
+# Kubernetes 1.26+ feature for programmatic admission control
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pod-security-restricted-policy
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: policy
+spec:
+  # Fail closed - if policy can't be evaluated, deny the request
+  failurePolicy: Fail
+
+  # Match pods in namespaces with security-level: restricted label
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchLabels:
+        security-level: restricted
+
+  # Validation rules using CEL (Common Expression Language)
+  validations:
+    # Rule 1: Must run as non-root
+    - expression: |
+        !has(object.spec.containers) ||
+        object.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.runAsNonRoot) &&
+          c.securityContext.runAsNonRoot == true
+        )
+      message: "Containers must set securityContext.runAsNonRoot to true"
+      reason: Forbidden
+
+    # Rule 2: Must not allow privilege escalation
+    - expression: |
+        !has(object.spec.containers) ||
+        object.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.allowPrivilegeEscalation) &&
+          c.securityContext.allowPrivilegeEscalation == false
+        )
+      message: "Containers must set securityContext.allowPrivilegeEscalation to false"
+      reason: Forbidden
+
+    # Rule 3: Must drop all capabilities
+    - expression: |
+        !has(object.spec.containers) ||
+        object.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.capabilities) &&
+          has(c.securityContext.capabilities.drop) &&
+          c.securityContext.capabilities.drop.exists(cap, cap == "ALL")
+        )
+      message: "Containers must drop ALL capabilities"
+      reason: Forbidden
+
+    # Rule 4: Must use RuntimeDefault or Localhost seccomp profile
+    - expression: |
+        !has(object.spec.containers) ||
+        (has(object.spec.securityContext) &&
+         has(object.spec.securityContext.seccompProfile) &&
+         object.spec.securityContext.seccompProfile.type in ["RuntimeDefault", "Localhost"])
+      message: "Pod must use RuntimeDefault or Localhost seccomp profile"
+      reason: Forbidden
+
+    # Rule 5: Must not use hostNetwork
+    - expression: |
+        !has(object.spec.hostNetwork) || object.spec.hostNetwork == false
+      message: "hostNetwork is not allowed"
+      reason: Forbidden
+
+    # Rule 6: Must not use hostPID
+    - expression: |
+        !has(object.spec.hostPID) || object.spec.hostPID == false
+      message: "hostPID is not allowed"
+      reason: Forbidden
+
+    # Rule 7: Must not use hostIPC
+    - expression: |
+        !has(object.spec.hostIPC) || object.spec.hostIPC == false
+      message: "hostIPC is not allowed"
+      reason: Forbidden
+
+  # Audit annotations to add to audit logs
+  auditAnnotations:
+    - key: "pod-security-policy-violation"
+      valueExpression: "'Policy violation detected for pod: ' + object.metadata.name"
+
+---
+# Binding for the ValidatingAdmissionPolicy
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pod-security-restricted-binding
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: policy-binding
+spec:
+  policyName: pod-security-restricted-policy
+  validationActions:
+    - Deny
+    - Audit
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        security-level: restricted
+
+---
+# ValidatingAdmissionPolicy for baseline enforcement
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pod-security-baseline-policy
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: policy
+spec:
+  failurePolicy: Fail
+
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchLabels:
+        security-level: baseline
+
+  validations:
+    # Baseline Rule 1: Must not be privileged
+    - expression: |
+        !has(object.spec.containers) ||
+        object.spec.containers.all(c,
+          !has(c.securityContext) ||
+          !has(c.securityContext.privileged) ||
+          c.securityContext.privileged == false
+        )
+      message: "Privileged containers are not allowed in baseline namespaces"
+      reason: Forbidden
+
+    # Baseline Rule 2: Must not use hostNetwork
+    - expression: |
+        !has(object.spec.hostNetwork) || object.spec.hostNetwork == false
+      message: "hostNetwork is not allowed in baseline namespaces"
+      reason: Forbidden
+
+    # Baseline Rule 3: Must not use hostPID
+    - expression: |
+        !has(object.spec.hostPID) || object.spec.hostPID == false
+      message: "hostPID is not allowed in baseline namespaces"
+      reason: Forbidden
+
+    # Baseline Rule 4: Must not add dangerous capabilities
+    - expression: |
+        !has(object.spec.containers) ||
+        object.spec.containers.all(c,
+          !has(c.securityContext) ||
+          !has(c.securityContext.capabilities) ||
+          !has(c.securityContext.capabilities.add) ||
+          !c.securityContext.capabilities.add.exists(cap,
+            cap in ["NET_ADMIN", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
+          )
+        )
+      message: "Dangerous capabilities (NET_ADMIN, SYS_ADMIN, SYS_PTRACE, etc.) are not allowed"
+      reason: Forbidden
+
+---
+# Binding for baseline policy
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pod-security-baseline-binding
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: policy-binding
+spec:
+  policyName: pod-security-baseline-policy
+  validationActions:
+    - Deny
+    - Audit
+    - Warn
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        security-level: baseline
+
+---
+# ClusterRole for viewing PSS-related resources
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pod-security-viewer
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+
+---
+# ClusterRole for managing PSS policies
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pod-security-admin
+  labels:
+    app.kubernetes.io/name: pod-security-admission
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "update", "patch"]

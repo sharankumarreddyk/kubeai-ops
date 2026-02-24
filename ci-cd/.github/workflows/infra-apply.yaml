@@ -1,0 +1,513 @@
+name: Infrastructure Apply
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'terraform/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to apply'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      auto_approve:
+        description: 'Auto approve (skip manual approval)'
+        required: false
+        type: boolean
+        default: false
+      plan_artifact:
+        description: 'Plan artifact name (optional, uses latest if not specified)'
+        required: false
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+  deployments: write
+  pull-requests: read
+
+env:
+  TF_VERSION: '1.6.0'
+  AWS_REGION: 'us-east-1'
+  SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+jobs:
+  detect-changes:
+    name: Detect Changed Environments
+    runs-on: ubuntu-latest
+    outputs:
+      environments: ${{ steps.detect.outputs.environments }}
+      has_changes: ${{ steps.detect.outputs.has_changes }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect environment changes
+        id: detect
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "environments=[\"${{ github.event.inputs.environment }}\"]" >> $GITHUB_OUTPUT
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+          else
+            # Get changed files
+            changed_files=$(git diff --name-only HEAD~1 HEAD | grep '^terraform/' || true)
+
+            environments=()
+
+            if echo "$changed_files" | grep -q 'terraform/environments/dev/\|terraform/modules/'; then
+              environments+=("dev")
+            fi
+
+            if echo "$changed_files" | grep -q 'terraform/environments/staging/\|terraform/modules/'; then
+              environments+=("staging")
+            fi
+
+            if echo "$changed_files" | grep -q 'terraform/environments/prod/\|terraform/modules/'; then
+              environments+=("prod")
+            fi
+
+            if [[ ${#environments[@]} -eq 0 ]]; then
+              echo "has_changes=false" >> $GITHUB_OUTPUT
+              echo "environments=[]" >> $GITHUB_OUTPUT
+            else
+              json_array=$(printf '%s\n' "${environments[@]}" | jq -R . | jq -s .)
+              echo "environments=$json_array" >> $GITHUB_OUTPUT
+              echo "has_changes=true" >> $GITHUB_OUTPUT
+            fi
+          fi
+
+  approval-gate:
+    name: Approval Gate - ${{ matrix.environment }}
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJson(needs.detect-changes.outputs.environments) }}
+    environment: ${{ matrix.environment }}
+
+    steps:
+      - name: Check approval requirements
+        id: approval
+        run: |
+          env="${{ matrix.environment }}"
+          auto_approve="${{ github.event.inputs.auto_approve }}"
+
+          if [[ "$env" == "prod" ]]; then
+            echo "Production deployment requires manual approval"
+            echo "requires_approval=true" >> $GITHUB_OUTPUT
+          elif [[ "$env" == "staging" && "$auto_approve" != "true" ]]; then
+            echo "Staging deployment requires approval (auto_approve not set)"
+            echo "requires_approval=true" >> $GITHUB_OUTPUT
+          else
+            echo "requires_approval=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Notify pending approval
+        if: steps.approval.outputs.requires_approval == 'true'
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "text": ":hourglass: Infrastructure Apply Pending Approval",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "Infrastructure Apply - Pending Approval"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Environment:*\n${{ matrix.environment }}"},
+                    {"type": "mrkdwn", "text": "*Triggered by:*\n${{ github.actor }}"}
+                  ]
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {"type": "plain_text", "text": "View Workflow"},
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ env.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+      - name: Approval received
+        run: echo "Approval received or not required for ${{ matrix.environment }}"
+
+  terraform-apply:
+    name: Apply - ${{ matrix.environment }}
+    runs-on: ubuntu-latest
+    needs: [detect-changes, approval-gate]
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        environment: ${{ fromJson(needs.detect-changes.outputs.environments) }}
+
+    env:
+      TF_WORKSPACE: ${{ matrix.environment }}
+      TF_VAR_environment: ${{ matrix.environment }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/GitHubActionsRole
+          role-session-name: terraform-apply-${{ matrix.environment }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.terraform.d/plugin-cache
+            terraform/.terraform
+          key: terraform-${{ runner.os }}-${{ matrix.environment }}-${{ hashFiles('terraform/**/*.tf') }}
+          restore-keys: |
+            terraform-${{ runner.os }}-${{ matrix.environment }}-
+
+      - name: Create GitHub Deployment
+        id: deployment
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const deployment = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: context.sha,
+              environment: 'infrastructure-${{ matrix.environment }}',
+              auto_merge: false,
+              required_contexts: [],
+              description: 'Terraform apply for ${{ matrix.environment }}'
+            });
+
+            core.setOutput('deployment_id', deployment.data.id);
+
+      - name: Set Deployment Status - In Progress
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: ${{ steps.deployment.outputs.deployment_id }},
+              state: 'in_progress',
+              log_url: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+            });
+
+      - name: Download Plan Artifact
+        if: github.event.inputs.plan_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ github.event.inputs.plan_artifact }}
+          path: terraform/environments/${{ matrix.environment }}
+        continue-on-error: true
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ matrix.environment }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="dynamodb_table=${{ secrets.TF_LOCK_TABLE }}" \
+            -backend-config="encrypt=true"
+        working-directory: terraform/environments/${{ matrix.environment }}
+
+      - name: Terraform Plan (if no artifact)
+        id: plan
+        if: github.event.inputs.plan_artifact == '' || failure()
+        run: |
+          terraform plan \
+            -input=false \
+            -out=tfplan-${{ matrix.environment }}.binary \
+            -var-file="../../../vars/${{ matrix.environment }}.tfvars"
+        working-directory: terraform/environments/${{ matrix.environment }}
+
+      - name: Terraform Apply
+        id: apply
+        run: |
+          # Use saved plan if exists, otherwise apply with var file
+          if [[ -f "tfplan-${{ matrix.environment }}.binary" ]]; then
+            terraform apply \
+              -input=false \
+              -auto-approve \
+              tfplan-${{ matrix.environment }}.binary \
+              2>&1 | tee apply-output.txt
+          else
+            terraform apply \
+              -input=false \
+              -auto-approve \
+              -var-file="../../../vars/${{ matrix.environment }}.tfvars" \
+              2>&1 | tee apply-output.txt
+          fi
+
+          # Capture outputs
+          terraform output -json > outputs.json
+        working-directory: terraform/environments/${{ matrix.environment }}
+
+      - name: Generate Apply Summary
+        id: summary
+        run: |
+          # Extract resource counts from apply output
+          adds=$(grep -oP 'Apply complete! Resources: \K\d+(?= added)' apply-output.txt || echo "0")
+          changes=$(grep -oP '\d+(?= changed)' apply-output.txt || echo "0")
+          destroys=$(grep -oP '\d+(?= destroyed)' apply-output.txt || echo "0")
+
+          echo "adds=$adds" >> $GITHUB_OUTPUT
+          echo "changes=$changes" >> $GITHUB_OUTPUT
+          echo "destroys=$destroys" >> $GITHUB_OUTPUT
+
+          # Create summary JSON
+          cat > apply-summary.json << EOF
+          {
+            "environment": "${{ matrix.environment }}",
+            "adds": $adds,
+            "changes": $changes,
+            "destroys": $destroys,
+            "commit": "${{ github.sha }}",
+            "actor": "${{ github.actor }}",
+            "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+        working-directory: terraform/environments/${{ matrix.environment }}
+
+      - name: Upload Apply Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apply-${{ matrix.environment }}-${{ github.run_number }}
+          path: |
+            terraform/environments/${{ matrix.environment }}/apply-output.txt
+            terraform/environments/${{ matrix.environment }}/apply-summary.json
+            terraform/environments/${{ matrix.environment }}/outputs.json
+          retention-days: 30
+
+      - name: Verify State in S3
+        run: |
+          aws s3 ls s3://${{ secrets.TF_STATE_BUCKET }}/${{ matrix.environment }}/terraform.tfstate
+          echo "State file verified in S3"
+
+      - name: Set Deployment Status - Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: ${{ steps.deployment.outputs.deployment_id }},
+              state: 'success',
+              log_url: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+              description: 'Terraform apply completed successfully'
+            });
+
+      - name: Set Deployment Status - Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              deployment_id: ${{ steps.deployment.outputs.deployment_id }},
+              state: 'failure',
+              log_url: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+              description: 'Terraform apply failed'
+            });
+
+      - name: Post to Slack - Success
+        if: success()
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "text": ":white_check_mark: Infrastructure Apply Successful",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "Infrastructure Apply - Success"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Environment:*\n${{ matrix.environment }}"},
+                    {"type": "mrkdwn", "text": "*Triggered by:*\n${{ github.actor }}"}
+                  ]
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Resources Added:*\n${{ steps.summary.outputs.adds }}"},
+                    {"type": "mrkdwn", "text": "*Resources Changed:*\n${{ steps.summary.outputs.changes }}"},
+                    {"type": "mrkdwn", "text": "*Resources Destroyed:*\n${{ steps.summary.outputs.destroys }}"}
+                  ]
+                },
+                {
+                  "type": "context",
+                  "elements": [
+                    {"type": "mrkdwn", "text": "Commit: `${{ github.sha }}`"}
+                  ]
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {"type": "plain_text", "text": "View Workflow"},
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ env.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+      - name: Post to Slack - Failure
+        if: failure()
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "text": ":x: Infrastructure Apply Failed",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "Infrastructure Apply - Failed"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {"type": "mrkdwn", "text": "*Environment:*\n${{ matrix.environment }}"},
+                    {"type": "mrkdwn", "text": "*Triggered by:*\n${{ github.actor }}"}
+                  ]
+                },
+                {
+                  "type": "context",
+                  "elements": [
+                    {"type": "mrkdwn", "text": ":rotating_light: Immediate attention required"}
+                  ]
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {"type": "plain_text", "text": "View Logs"},
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+                      "style": "danger"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ env.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+  apply-summary:
+    name: Apply Summary
+    runs-on: ubuntu-latest
+    needs: terraform-apply
+    if: always()
+
+    steps:
+      - name: Download all apply artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apply-*
+          path: applies
+
+      - name: Generate Summary
+        run: |
+          echo "## Infrastructure Apply Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | Adds | Changes | Destroys | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------------|------|---------|----------|--------|" >> $GITHUB_STEP_SUMMARY
+
+          for dir in applies/*/; do
+            if [[ -f "${dir}apply-summary.json" ]]; then
+              env=$(jq -r '.environment' "${dir}apply-summary.json")
+              adds=$(jq -r '.adds' "${dir}apply-summary.json")
+              changes=$(jq -r '.changes' "${dir}apply-summary.json")
+              destroys=$(jq -r '.destroys' "${dir}apply-summary.json")
+              echo "| $env | $adds | $changes | $destroys | :white_check_mark: Success |" >> $GITHUB_STEP_SUMMARY
+            fi
+          done
+
+      - name: Post Summary to Slack
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "text": "Infrastructure Apply Summary",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "Infrastructure Apply - Complete"
+                  }
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "All infrastructure changes have been applied. See workflow for details."
+                  }
+                },
+                {
+                  "type": "actions",
+                  "elements": [
+                    {
+                      "type": "button",
+                      "text": {"type": "plain_text", "text": "View Summary"},
+                      "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK

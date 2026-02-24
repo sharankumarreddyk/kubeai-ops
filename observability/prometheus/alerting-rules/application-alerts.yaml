@@ -1,0 +1,325 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: application-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    role: alert-rules
+    prometheus: main
+spec:
+  groups:
+    - name: application-alerts
+      rules:
+        # HighErrorRate: 5xx errors > 5% for 5m
+        - alert: HighErrorRate
+          expr: |
+            (
+              sum by (namespace, service, job) (rate(http_requests_total{status=~"5.."}[5m]))
+              /
+              sum by (namespace, service, job) (rate(http_requests_total[5m]))
+            ) * 100 > 5
+          for: 5m
+          labels:
+            severity: critical
+            team: application
+            category: availability
+          annotations:
+            summary: "High error rate for {{ $labels.service }} in {{ $labels.namespace }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has a {{ $value | printf "%.2f" }}% error rate (5xx responses).
+              This exceeds the 5% threshold and indicates a significant issue affecting users.
+            runbook_url: "https://runbooks.example.com/high-error-rate"
+
+        - alert: HighErrorRateWarning
+          expr: |
+            (
+              sum by (namespace, service, job) (rate(http_requests_total{status=~"5.."}[5m]))
+              /
+              sum by (namespace, service, job) (rate(http_requests_total[5m]))
+            ) * 100 > 1
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: availability
+          annotations:
+            summary: "Elevated error rate for {{ $labels.service }} in {{ $labels.namespace }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has a {{ $value | printf "%.2f" }}% error rate (5xx responses).
+              This exceeds the 1% warning threshold.
+            runbook_url: "https://runbooks.example.com/elevated-error-rate"
+
+        # HighLatency: p99 latency > 2s for 5m
+        - alert: HighLatency
+          expr: |
+            histogram_quantile(0.99,
+              sum by (namespace, service, job, le) (rate(http_request_duration_seconds_bucket[5m]))
+            ) > 2
+          for: 5m
+          labels:
+            severity: critical
+            team: application
+            category: latency
+          annotations:
+            summary: "High latency for {{ $labels.service }} in {{ $labels.namespace }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has p99 latency of {{ $value | printf "%.2f" }} seconds.
+              This exceeds the 2 second threshold and will significantly impact user experience.
+            runbook_url: "https://runbooks.example.com/high-latency"
+
+        - alert: HighLatencyWarning
+          expr: |
+            histogram_quantile(0.99,
+              sum by (namespace, service, job, le) (rate(http_request_duration_seconds_bucket[5m]))
+            ) > 1
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: latency
+          annotations:
+            summary: "Elevated latency for {{ $labels.service }} in {{ $labels.namespace }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has p99 latency of {{ $value | printf "%.2f" }} seconds.
+              This exceeds the 1 second warning threshold.
+            runbook_url: "https://runbooks.example.com/elevated-latency"
+
+        # EndpointDown: endpoint not responding
+        - alert: EndpointDown
+          expr: |
+            up == 0
+          for: 2m
+          labels:
+            severity: critical
+            team: application
+            category: availability
+          annotations:
+            summary: "Endpoint {{ $labels.job }}/{{ $labels.instance }} is down"
+            description: |
+              The endpoint {{ $labels.instance }} for job {{ $labels.job }} has been down for more than 2 minutes.
+              Prometheus is unable to scrape metrics from this target.
+            runbook_url: "https://runbooks.example.com/endpoint-down"
+
+        - alert: EndpointFlapping
+          expr: |
+            changes(up[30m]) > 5
+          for: 0m
+          labels:
+            severity: warning
+            team: application
+            category: availability
+          annotations:
+            summary: "Endpoint {{ $labels.job }}/{{ $labels.instance }} is flapping"
+            description: |
+              The endpoint {{ $labels.instance }} for job {{ $labels.job }} has changed state {{ $value }} times in the last 30 minutes.
+              This indicates instability that should be investigated.
+            runbook_url: "https://runbooks.example.com/endpoint-flapping"
+
+        # ServiceDegraded: success rate < 99%
+        - alert: ServiceDegraded
+          expr: |
+            (
+              sum by (namespace, service, job) (rate(http_requests_total{status=~"2.."}[5m]))
+              /
+              sum by (namespace, service, job) (rate(http_requests_total[5m]))
+            ) * 100 < 99
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: availability
+          annotations:
+            summary: "Service {{ $labels.service }} is degraded"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has a success rate of {{ $value | printf "%.2f" }}%.
+              This is below the 99% threshold indicating degraded service quality.
+            runbook_url: "https://runbooks.example.com/service-degraded"
+
+        - alert: ServiceCriticallyDegraded
+          expr: |
+            (
+              sum by (namespace, service, job) (rate(http_requests_total{status=~"2.."}[5m]))
+              /
+              sum by (namespace, service, job) (rate(http_requests_total[5m]))
+            ) * 100 < 95
+          for: 5m
+          labels:
+            severity: critical
+            team: application
+            category: availability
+          annotations:
+            summary: "Service {{ $labels.service }} is critically degraded"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has a success rate of {{ $value | printf "%.2f" }}%.
+              This is below the 95% critical threshold indicating major service issues.
+            runbook_url: "https://runbooks.example.com/service-critically-degraded"
+
+        # QueueBacklog: message queue backlog > threshold
+        - alert: QueueBacklog
+          expr: |
+            sum by (queue, namespace, service) (queue_messages_pending) > 1000
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: performance
+          annotations:
+            summary: "Queue {{ $labels.queue }} has high backlog"
+            description: |
+              Queue {{ $labels.queue }} for service {{ $labels.service }} has {{ $value }} pending messages.
+              This exceeds the 1000 message threshold and may indicate processing issues.
+            runbook_url: "https://runbooks.example.com/queue-backlog"
+
+        - alert: QueueBacklogCritical
+          expr: |
+            sum by (queue, namespace, service) (queue_messages_pending) > 10000
+          for: 5m
+          labels:
+            severity: critical
+            team: application
+            category: performance
+          annotations:
+            summary: "Queue {{ $labels.queue }} has critical backlog"
+            description: |
+              Queue {{ $labels.queue }} for service {{ $labels.service }} has {{ $value }} pending messages.
+              This exceeds the 10000 message critical threshold. Immediate investigation required.
+            runbook_url: "https://runbooks.example.com/queue-backlog-critical"
+
+        # DatabaseConnectionPoolExhausted
+        - alert: DatabaseConnectionPoolExhausted
+          expr: |
+            (
+              sum by (namespace, service, database) (db_pool_connections_active)
+              /
+              sum by (namespace, service, database) (db_pool_connections_max)
+            ) * 100 > 90
+          for: 5m
+          labels:
+            severity: critical
+            team: application
+            category: database
+          annotations:
+            summary: "Database connection pool exhausted for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} database {{ $labels.database }} connection pool is {{ $value | printf "%.1f" }}% utilized.
+              This may lead to connection failures. Consider increasing pool size or investigating connection leaks.
+            runbook_url: "https://runbooks.example.com/db-connection-pool-exhausted"
+
+        - alert: DatabaseConnectionPoolHighUsage
+          expr: |
+            (
+              sum by (namespace, service, database) (db_pool_connections_active)
+              /
+              sum by (namespace, service, database) (db_pool_connections_max)
+            ) * 100 > 75
+          for: 15m
+          labels:
+            severity: warning
+            team: application
+            category: database
+          annotations:
+            summary: "Database connection pool high usage for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} database {{ $labels.database }} connection pool is {{ $value | printf "%.1f" }}% utilized.
+              Monitor closely for potential exhaustion.
+            runbook_url: "https://runbooks.example.com/db-connection-pool-high"
+
+        # CircuitBreakerOpen
+        - alert: CircuitBreakerOpen
+          expr: |
+            circuit_breaker_state{state="open"} == 1
+          for: 1m
+          labels:
+            severity: critical
+            team: application
+            category: availability
+          annotations:
+            summary: "Circuit breaker open for {{ $labels.service }} -> {{ $labels.target }}"
+            description: |
+              Circuit breaker for service {{ $labels.service }} calling {{ $labels.target }} is in OPEN state.
+              Requests to {{ $labels.target }} are being rejected to prevent cascade failures.
+              This indicates persistent failures in the downstream service.
+            runbook_url: "https://runbooks.example.com/circuit-breaker-open"
+
+        - alert: CircuitBreakerHalfOpen
+          expr: |
+            circuit_breaker_state{state="half_open"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            team: application
+            category: availability
+          annotations:
+            summary: "Circuit breaker half-open for {{ $labels.service }} -> {{ $labels.target }}"
+            description: |
+              Circuit breaker for service {{ $labels.service }} calling {{ $labels.target }} is in HALF-OPEN state for 5+ minutes.
+              This indicates recovery attempts are ongoing but not fully successful.
+            runbook_url: "https://runbooks.example.com/circuit-breaker-half-open"
+
+        # Additional application alerts
+        - alert: HighClientErrorRate
+          expr: |
+            (
+              sum by (namespace, service, job) (rate(http_requests_total{status=~"4.."}[5m]))
+              /
+              sum by (namespace, service, job) (rate(http_requests_total[5m]))
+            ) * 100 > 10
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: availability
+          annotations:
+            summary: "High client error rate for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} in namespace {{ $labels.namespace }} has a {{ $value | printf "%.2f" }}% client error rate (4xx responses).
+              This may indicate API misuse, authentication issues, or client bugs.
+            runbook_url: "https://runbooks.example.com/high-client-error-rate"
+
+        - alert: SlowDatabaseQueries
+          expr: |
+            histogram_quantile(0.99,
+              sum by (namespace, service, query_type, le) (rate(database_query_duration_seconds_bucket[5m]))
+            ) > 1
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: database
+          annotations:
+            summary: "Slow database queries for {{ $labels.service }}"
+            description: |
+              Service {{ $labels.service }} has p99 database query latency of {{ $value | printf "%.2f" }} seconds for {{ $labels.query_type }} queries.
+              Consider query optimization or database scaling.
+            runbook_url: "https://runbooks.example.com/slow-database-queries"
+
+        - alert: HighGoroutineCount
+          expr: |
+            go_goroutines > 10000
+          for: 10m
+          labels:
+            severity: warning
+            team: application
+            category: performance
+          annotations:
+            summary: "High goroutine count for {{ $labels.job }}/{{ $labels.instance }}"
+            description: |
+              Instance {{ $labels.instance }} of {{ $labels.job }} has {{ $value }} goroutines.
+              This may indicate a goroutine leak. Investigate with pprof.
+            runbook_url: "https://runbooks.example.com/high-goroutine-count"
+
+        - alert: HighHeapMemoryUsage
+          expr: |
+            (go_memstats_heap_inuse_bytes / go_memstats_heap_sys_bytes) * 100 > 90
+          for: 15m
+          labels:
+            severity: warning
+            team: application
+            category: performance
+          annotations:
+            summary: "High heap memory usage for {{ $labels.job }}/{{ $labels.instance }}"
+            description: |
+              Instance {{ $labels.instance }} of {{ $labels.job }} is using {{ $value | printf "%.1f" }}% of available heap memory.
+              This may indicate a memory leak or need for increased resources.
+            runbook_url: "https://runbooks.example.com/high-heap-memory"

@@ -1,0 +1,28 @@
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sDropCapabilities
+metadata:
+  name: drop-capabilities
+  annotations:
+    description: Requires containers to drop ALL or specific dangerous capabilities
+spec:
+  enforcementAction: dryrun
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+      - apiGroups: ["apps"]
+        kinds: ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
+    excludedNamespaces:
+      - kube-system
+      - kube-public
+      - kube-node-lease
+      - gatekeeper-system
+      - cert-manager
+      - ingress-nginx
+  parameters:
+    requiredDropCapabilities:
+      - NET_RAW
+    exemptImages:
+      - gcr.io/gke-release/
+      - k8s.gcr.io/
+      - registry.k8s.io/

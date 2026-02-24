@@ -1,0 +1,345 @@
+# Grafana Helm Chart Values
+# Repository: https://grafana.github.io/helm-charts
+
+# Global settings
+replicas: 1
+
+# Admin credentials from secret
+admin:
+  existingSecret: grafana-admin-credentials
+  userKey: admin-user
+  passwordKey: admin-password
+
+# Persistence configuration
+persistence:
+  enabled: true
+  type: pvc
+  storageClassName: standard
+  accessModes:
+    - ReadWriteOnce
+  size: 10Gi
+  finalizers:
+    - kubernetes.io/pvc-protection
+
+# Grafana configuration
+grafana.ini:
+  server:
+    domain: grafana.example.com
+    root_url: "%(protocol)s://%(domain)s/"
+    serve_from_sub_path: false
+
+  # Authentication settings
+  auth:
+    disable_login_form: false
+    disable_signout_menu: false
+
+  auth.anonymous:
+    enabled: false
+
+  # LDAP Configuration (placeholder)
+  auth.ldap:
+    enabled: false
+    config_file: /etc/grafana/ldap.toml
+    allow_sign_up: true
+
+  # OAuth Configuration (placeholder)
+  auth.generic_oauth:
+    enabled: false
+    name: OAuth
+    allow_sign_up: true
+    client_id: ${OAUTH_CLIENT_ID}
+    client_secret: ${OAUTH_CLIENT_SECRET}
+    scopes: openid profile email
+    auth_url: https://auth.example.com/oauth/authorize
+    token_url: https://auth.example.com/oauth/token
+    api_url: https://auth.example.com/oauth/userinfo
+    role_attribute_path: contains(groups[*], 'admin') && 'Admin' || contains(groups[*], 'editor') && 'Editor' || 'Viewer'
+
+  # Security settings
+  security:
+    admin_user: admin
+    secret_key: ${GF_SECURITY_SECRET_KEY}
+    cookie_secure: true
+    strict_transport_security: true
+    content_security_policy: true
+
+  # Analytics
+  analytics:
+    check_for_updates: false
+    reporting_enabled: false
+
+  # Logging
+  log:
+    mode: console
+    level: info
+
+  # Feature toggles
+  feature_toggles:
+    enable: tempoSearch tempoBackendSearch tempoServiceGraph
+
+# Datasource provisioning
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      # Prometheus datasource
+      - name: Prometheus
+        type: prometheus
+        uid: prometheus
+        url: http://prometheus-server.monitoring.svc.cluster.local:80
+        access: proxy
+        isDefault: true
+        jsonData:
+          timeInterval: "15s"
+          httpMethod: POST
+          exemplarTraceIdDestinations:
+            - name: traceID
+              datasourceUid: tempo
+        editable: false
+
+      # Loki datasource for logs
+      - name: Loki
+        type: loki
+        uid: loki
+        url: http://loki.monitoring.svc.cluster.local:3100
+        access: proxy
+        jsonData:
+          maxLines: 1000
+          derivedFields:
+            - name: TraceID
+              matcherRegex: '"trace_id":"([a-f0-9]+)"'
+              url: '$${__value.raw}'
+              datasourceUid: tempo
+        editable: false
+
+      # Tempo datasource for traces
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        url: http://tempo.monitoring.svc.cluster.local:3100
+        access: proxy
+        jsonData:
+          httpMethod: GET
+          serviceMap:
+            datasourceUid: prometheus
+          nodeGraph:
+            enabled: true
+          tracesToLogs:
+            datasourceUid: loki
+            tags: ['service.name', 'k8s.namespace.name']
+            mappedTags: [{ key: 'service.name', value: 'service' }]
+            mapTagNamesEnabled: true
+            spanStartTimeShift: '-1h'
+            spanEndTimeShift: '1h'
+            filterByTraceID: true
+            filterBySpanID: false
+          lokiSearch:
+            datasourceUid: loki
+        editable: false
+
+      # Alertmanager datasource
+      - name: Alertmanager
+        type: alertmanager
+        uid: alertmanager
+        url: http://alertmanager.monitoring.svc.cluster.local:9093
+        access: proxy
+        jsonData:
+          implementation: prometheus
+        editable: false
+
+# Dashboard provisioning configuration
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: 'default'
+        orgId: 1
+        folder: ''
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/default
+
+      - name: 'platform'
+        orgId: 1
+        folder: 'Platform'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/platform
+
+      - name: 'services'
+        orgId: 1
+        folder: 'Services'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/services
+
+      - name: 'slo'
+        orgId: 1
+        folder: 'SLO'
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards/slo
+
+# Dashboard sidecar configuration
+sidecar:
+  dashboards:
+    enabled: true
+    label: grafana_dashboard
+    labelValue: "1"
+    searchNamespace: ALL
+    watchMethod: WATCH
+    folderAnnotation: grafana_folder
+    provider:
+      foldersFromFilesStructure: true
+    resource: both
+
+  datasources:
+    enabled: true
+    label: grafana_datasource
+    labelValue: "1"
+    searchNamespace: ALL
+
+  notifiers:
+    enabled: false
+
+# Resource limits
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# Service configuration
+service:
+  enabled: true
+  type: ClusterIP
+  port: 80
+  targetPort: 3000
+  annotations: {}
+
+# Ingress configuration
+ingress:
+  enabled: true
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+  hosts:
+    - grafana.example.com
+  tls:
+    - secretName: grafana-tls
+      hosts:
+        - grafana.example.com
+
+# Pod disruption budget
+podDisruptionBudget:
+  minAvailable: 1
+
+# Service account
+serviceAccount:
+  create: true
+  name: grafana
+  annotations: {}
+
+# Security context
+securityContext:
+  runAsUser: 472
+  runAsGroup: 472
+  fsGroup: 472
+
+# Node selector
+nodeSelector: {}
+
+# Tolerations
+tolerations: []
+
+# Affinity
+affinity: {}
+
+# Init container for plugins
+initChownData:
+  enabled: true
+  image:
+    repository: busybox
+    tag: latest
+
+# Plugins to install
+plugins:
+  - grafana-clock-panel
+  - grafana-piechart-panel
+  - grafana-polystat-panel
+  - grafana-worldmap-panel
+  - redis-datasource
+
+# Extra environment variables
+envFromSecrets:
+  - name: grafana-oauth-credentials
+    optional: true
+
+# LDAP configuration (placeholder)
+ldap:
+  enabled: false
+  config: |
+    [[servers]]
+    host = "ldap.example.com"
+    port = 636
+    use_ssl = true
+    start_tls = false
+    ssl_skip_verify = false
+    bind_dn = "cn=admin,dc=example,dc=com"
+    bind_password = '${LDAP_BIND_PASSWORD}'
+    search_filter = "(uid=%s)"
+    search_base_dns = ["dc=example,dc=com"]
+
+    [servers.attributes]
+    name = "givenName"
+    surname = "sn"
+    username = "uid"
+    member_of = "memberOf"
+    email = "mail"
+
+    [[servers.group_mappings]]
+    group_dn = "cn=admins,ou=groups,dc=example,dc=com"
+    org_role = "Admin"
+
+    [[servers.group_mappings]]
+    group_dn = "cn=editors,ou=groups,dc=example,dc=com"
+    org_role = "Editor"
+
+    [[servers.group_mappings]]
+    group_dn = "*"
+    org_role = "Viewer"
+
+# Alerting configuration
+alerting:
+  enabled: true
+  contactpoints.yaml:
+    apiVersion: 1
+    contactPoints:
+      - orgId: 1
+        name: default-slack
+        receivers:
+          - uid: slack-notifications
+            type: slack
+            settings:
+              url: ${SLACK_WEBHOOK_URL}
+              recipient: "#alerts"
+              title: |
+                {{ template "slack.default.title" . }}
+              text: |
+                {{ template "slack.default.text" . }}
+
+# Test framework disabled
+testFramework:
+  enabled: false

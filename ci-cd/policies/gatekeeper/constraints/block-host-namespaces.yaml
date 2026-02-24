@@ -1,0 +1,26 @@
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sBlockHostNamespaces
+metadata:
+  name: block-host-namespaces
+  annotations:
+    description: Blocks the use of host namespaces for security
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+      - apiGroups: ["apps"]
+        kinds: ["Deployment", "StatefulSet", "DaemonSet", "ReplicaSet"]
+    excludedNamespaces:
+      - kube-system
+      - kube-public
+      - kube-node-lease
+      - gatekeeper-system
+      - cert-manager
+      - ingress-nginx
+      - monitoring
+  parameters:
+    allowHostNetwork: false
+    allowHostPID: false
+    allowHostIPC: false

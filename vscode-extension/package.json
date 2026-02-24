@@ -1,0 +1,257 @@
+{
+  "name": "kubeai-ops",
+  "displayName": "KubeAI-Ops",
+  "description": "IDE integration for KubeAI-Ops incident management and AI-powered diagnostics",
+  "version": "1.0.0",
+  "publisher": "kubeai-ops",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Debuggers",
+    "Visualization"
+  ],
+  "keywords": [
+    "kubernetes",
+    "incidents",
+    "devops",
+    "monitoring",
+    "ai",
+    "diagnostics"
+  ],
+  "icon": "images/icon.png",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "kubeai-ops.diagnose",
+        "title": "Diagnose Service",
+        "category": "KubeAI-Ops",
+        "icon": "$(search)"
+      },
+      {
+        "command": "kubeai-ops.viewIncident",
+        "title": "View Incident Details",
+        "category": "KubeAI-Ops",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "kubeai-ops.acknowledgeIncident",
+        "title": "Acknowledge Incident",
+        "category": "KubeAI-Ops",
+        "icon": "$(check)"
+      },
+      {
+        "command": "kubeai-ops.resolveIncident",
+        "title": "Resolve Incident",
+        "category": "KubeAI-Ops",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "kubeai-ops.openDashboard",
+        "title": "Open Dashboard",
+        "category": "KubeAI-Ops",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "kubeai-ops.refreshIncidents",
+        "title": "Refresh Incidents",
+        "category": "KubeAI-Ops",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "kubeai-ops.configureSettings",
+        "title": "Configure Settings",
+        "category": "KubeAI-Ops",
+        "icon": "$(gear)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kubeai-ops",
+          "title": "KubeAI-Ops",
+          "icon": "$(warning)"
+        }
+      ]
+    },
+    "views": {
+      "kubeai-ops": [
+        {
+          "id": "kubeai-ops.incidents",
+          "name": "Active Incidents",
+          "contextualTitle": "KubeAI-Ops Incidents"
+        },
+        {
+          "id": "kubeai-ops.services",
+          "name": "Monitored Services",
+          "contextualTitle": "KubeAI-Ops Services"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "kubeai-ops.incidents",
+        "contents": "No incidents found.\n[Refresh](command:kubeai-ops.refreshIncidents)\n[Configure API](command:kubeai-ops.configureSettings)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "kubeai-ops.refreshIncidents",
+          "when": "view == kubeai-ops.incidents",
+          "group": "navigation"
+        },
+        {
+          "command": "kubeai-ops.openDashboard",
+          "when": "view == kubeai-ops.incidents",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "kubeai-ops.viewIncident",
+          "when": "view == kubeai-ops.incidents && viewItem == incident",
+          "group": "inline"
+        },
+        {
+          "command": "kubeai-ops.acknowledgeIncident",
+          "when": "view == kubeai-ops.incidents && viewItem == incident",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "kubeai-ops.resolveIncident",
+          "when": "view == kubeai-ops.incidents && viewItem == incident",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "kubeai-ops.openDashboard",
+          "when": "view == kubeai-ops.incidents && viewItem == incident",
+          "group": "2_external@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "kubeai-ops.diagnose",
+          "group": "kubeai-ops@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "kubeai-ops.diagnose",
+          "when": "editorIsOpen"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "KubeAI-Ops",
+      "properties": {
+        "kubeai-ops.apiUrl": {
+          "type": "string",
+          "default": "http://localhost:8080",
+          "description": "Base URL for the KubeAI-Ops API endpoint"
+        },
+        "kubeai-ops.apiKey": {
+          "type": "string",
+          "default": "",
+          "description": "API key for authentication with KubeAI-Ops"
+        },
+        "kubeai-ops.namespace": {
+          "type": "string",
+          "default": "default",
+          "description": "Default Kubernetes namespace to watch for incidents"
+        },
+        "kubeai-ops.notificationLevel": {
+          "type": "string",
+          "enum": [
+            "all",
+            "critical-only",
+            "none"
+          ],
+          "default": "all",
+          "description": "Level of desktop notifications for incidents"
+        },
+        "kubeai-ops.autoRefreshInterval": {
+          "type": "number",
+          "default": 30,
+          "minimum": 10,
+          "maximum": 300,
+          "description": "Auto-refresh interval in seconds (10-300)"
+        },
+        "kubeai-ops.enableStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show incident count in the status bar"
+        },
+        "kubeai-ops.enableWebSocket": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable WebSocket for real-time updates"
+        },
+        "kubeai-ops.dashboardUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "description": "URL for the KubeAI-Ops web dashboard"
+        }
+      }
+    },
+    "colors": [
+      {
+        "id": "kubeai-ops.criticalBackground",
+        "description": "Background color for critical incidents",
+        "defaults": {
+          "dark": "#ff000033",
+          "light": "#ff000022"
+        }
+      },
+      {
+        "id": "kubeai-ops.warningBackground",
+        "description": "Background color for warning incidents",
+        "defaults": {
+          "dark": "#ffaa0033",
+          "light": "#ffaa0022"
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "webpack",
+    "watch": "webpack --watch",
+    "package": "webpack --mode production --devtool hidden-source-map",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "lint": "eslint src --ext ts",
+    "test": "node ./out/test/runTest.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/vscode": "^1.85.0",
+    "@types/ws": "^8.5.10",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "@vscode/test-electron": "^2.3.8",
+    "eslint": "^8.55.0",
+    "ts-loader": "^9.5.1",
+    "typescript": "^5.3.2",
+    "webpack": "^5.89.0",
+    "webpack-cli": "^5.1.4"
+  },
+  "dependencies": {
+    "axios": "^1.6.2",
+    "ws": "^8.14.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kubeai-ops/vscode-extension.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kubeai-ops/vscode-extension/issues"
+  },
+  "license": "MIT"
+}

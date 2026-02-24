@@ -1,0 +1,984 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'services/**'
+      - 'terraform/**'
+      - 'kubernetes/**'
+      - 'argocd/**'
+      - '.github/workflows/**'
+      - 'policies/**'
+
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'services/**'
+      - 'terraform/**'
+      - 'kubernetes/**'
+      - 'argocd/**'
+      - '.github/workflows/**'
+      - 'policies/**'
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: false
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      skip_tests:
+        description: 'Skip test jobs'
+        required: false
+        default: false
+        type: boolean
+
+# Prevent concurrent runs for the same branch/PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-west-2
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-west-2.amazonaws.com
+  PYTHON_VERSION: '3.11'
+  TERRAFORM_VERSION: '1.6.0'
+
+jobs:
+  # ============================================================================
+  # Job 1: Lint and Test (Matrix for each service)
+  # ============================================================================
+  lint-and-test:
+    name: Lint & Test - ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    if: ${{ !inputs.skip_tests }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - api-gateway
+          - order-service
+          - notification-service
+        include:
+          - service: api-gateway
+            working-directory: services/api-gateway
+          - service: order-service
+            working-directory: services/order-service
+          - service: notification-service
+            working-directory: services/notification-service
+
+    defaults:
+      run:
+        working-directory: ${{ matrix.working-directory }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.local/lib/python${{ env.PYTHON_VERSION }}/site-packages
+          key: ${{ runner.os }}-pip-${{ matrix.service }}-${{ hashFiles(format('{0}/requirements*.txt', matrix.working-directory)) }}
+          restore-keys: |
+            ${{ runner.os }}-pip-${{ matrix.service }}-
+            ${{ runner.os }}-pip-
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff mypy pytest pytest-cov pytest-asyncio httpx
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+
+      - name: Run ruff linter
+        run: |
+          ruff check . --output-format=github
+        continue-on-error: false
+
+      - name: Run ruff formatter check
+        run: |
+          ruff format --check .
+        continue-on-error: true
+
+      - name: Run mypy type checking
+        run: |
+          mypy . --ignore-missing-imports --no-error-summary || true
+        continue-on-error: true
+
+      - name: Run pytest with coverage
+        run: |
+          pytest \
+            --cov=app \
+            --cov-report=xml:coverage.xml \
+            --cov-report=html:htmlcov \
+            --cov-report=term-missing \
+            --junitxml=pytest-results.xml \
+            -v \
+            tests/ || true
+        env:
+          PYTHONPATH: .
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ matrix.working-directory }}/coverage.xml
+          flags: ${{ matrix.service }}
+          name: ${{ matrix.service }}-coverage
+          fail_ci_if_error: false
+          verbose: true
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-${{ matrix.service }}
+          path: |
+            ${{ matrix.working-directory }}/pytest-results.xml
+            ${{ matrix.working-directory }}/coverage.xml
+            ${{ matrix.working-directory }}/htmlcov/
+          retention-days: 14
+
+  # ============================================================================
+  # Job 2: Build Images (Matrix for each service)
+  # ============================================================================
+  build-images:
+    name: Build Image - ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    if: always() && (needs.lint-and-test.result == 'success' || needs.lint-and-test.result == 'skipped')
+
+    permissions:
+      contents: read
+      id-token: write
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - api-gateway
+          - order-service
+          - notification-service
+        include:
+          - service: api-gateway
+            context: services/api-gateway
+            dockerfile: services/api-gateway/Dockerfile
+          - service: order-service
+            context: services/order-service
+            dockerfile: services/order-service/Dockerfile
+          - service: notification-service
+            context: services/notification-service
+            dockerfile: services/notification-service/Dockerfile
+
+    outputs:
+      image-tag: ${{ steps.meta.outputs.version }}
+      image-digest-api-gateway: ${{ steps.build-push.outputs.digest }}
+      image-digest-order-service: ${{ steps.build-push.outputs.digest }}
+      image-digest-notification-service: ${{ steps.build-push.outputs.digest }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: |
+            image=moby/buildkit:latest
+            network=host
+
+      - name: Configure AWS credentials
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-session-name: GitHubActions-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Extract metadata for Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ env.ECR_REGISTRY }}/${{ matrix.service }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Docker image
+        id: build-push
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          build-args: |
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+            VCS_REF=${{ github.sha }}
+            VERSION=${{ steps.meta.outputs.version }}
+          platforms: linux/amd64
+          provenance: true
+          sbom: true
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.ECR_REGISTRY }}/${{ matrix.service }}:${{ steps.meta.outputs.version }}
+          format: 'sarif'
+          output: 'trivy-results-${{ matrix.service }}.sarif'
+          severity: 'CRITICAL,HIGH'
+          vuln-type: 'os,library'
+          ignore-unfixed: true
+        continue-on-error: true
+
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: 'trivy-results-${{ matrix.service }}.sarif'
+          category: 'trivy-${{ matrix.service }}'
+        continue-on-error: true
+
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.ECR_REGISTRY }}/${{ matrix.service }}:${{ steps.meta.outputs.version }}
+          artifact-name: sbom-${{ matrix.service }}.spdx.json
+          output-file: sbom-${{ matrix.service }}.spdx.json
+          format: spdx-json
+        continue-on-error: true
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.service }}
+          path: sbom-${{ matrix.service }}.spdx.json
+          retention-days: 90
+
+      - name: Upload Trivy scan artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-results-${{ matrix.service }}
+          path: trivy-results-${{ matrix.service }}.sarif
+          retention-days: 30
+
+  # ============================================================================
+  # Job 3: Terraform Validate
+  # ============================================================================
+  terraform-validate:
+    name: Terraform Validate
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: terraform
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+
+      - name: Cache Terraform plugins
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.terraform.d/plugin-cache
+            **/.terraform/providers
+          key: ${{ runner.os }}-terraform-${{ hashFiles('**/*.tf') }}
+          restore-keys: |
+            ${{ runner.os }}-terraform-
+
+      - name: Create plugin cache directory
+        run: mkdir -p ~/.terraform.d/plugin-cache
+
+      - name: Terraform Format Check
+        id: fmt
+        run: terraform fmt -check -recursive -diff
+        continue-on-error: true
+
+      - name: Terraform Init - VPC Module
+        run: |
+          cd modules/vpc
+          terraform init -backend=false
+
+      - name: Terraform Validate - VPC Module
+        run: |
+          cd modules/vpc
+          terraform validate
+
+      - name: Terraform Init - EKS Module
+        run: |
+          cd modules/eks
+          terraform init -backend=false
+
+      - name: Terraform Validate - EKS Module
+        run: |
+          cd modules/eks
+          terraform validate
+
+      - name: Terraform Init - RDS Module
+        run: |
+          cd modules/rds
+          terraform init -backend=false
+
+      - name: Terraform Validate - RDS Module
+        run: |
+          cd modules/rds
+          terraform validate
+
+      - name: Terraform Init - S3 Module
+        run: |
+          cd modules/s3
+          terraform init -backend=false
+
+      - name: Terraform Validate - S3 Module
+        run: |
+          cd modules/s3
+          terraform validate
+
+      - name: Terraform Init - IAM Module
+        run: |
+          cd modules/iam
+          terraform init -backend=false
+
+      - name: Terraform Validate - IAM Module
+        run: |
+          cd modules/iam
+          terraform validate
+
+      - name: Install tfsec
+        run: |
+          curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+        working-directory: ${{ github.workspace }}
+
+      - name: Run tfsec security scan
+        id: tfsec
+        run: |
+          tfsec . \
+            --format sarif \
+            --out tfsec-results.sarif \
+            --soft-fail
+        continue-on-error: true
+
+      - name: Upload tfsec results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: terraform/tfsec-results.sarif
+          category: 'tfsec'
+        continue-on-error: true
+
+      - name: Install Checkov
+        run: pip install checkov
+
+      - name: Run Checkov compliance scan
+        id: checkov
+        run: |
+          checkov \
+            --directory . \
+            --output sarif \
+            --output-file checkov-results.sarif \
+            --soft-fail \
+            --framework terraform \
+            --skip-check CKV_AWS_79,CKV_AWS_144
+        continue-on-error: true
+
+      - name: Upload Checkov results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: terraform/checkov-results.sarif
+          category: 'checkov'
+        continue-on-error: true
+
+      - name: Upload Terraform validation artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terraform-security-reports
+          path: |
+            terraform/tfsec-results.sarif
+            terraform/checkov-results.sarif
+          retention-days: 30
+
+  # ============================================================================
+  # Job 4: Kubernetes Validate
+  # ============================================================================
+  kubernetes-validate:
+    name: Kubernetes Validate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install kubeconform
+        run: |
+          curl -L -o kubeconform.tar.gz https://github.com/yannh/kubeconform/releases/download/v0.6.4/kubeconform-linux-amd64.tar.gz
+          tar -xzf kubeconform.tar.gz
+          sudo mv kubeconform /usr/local/bin/
+          kubeconform -v
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.28.0'
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: '3.13.0'
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Validate base manifests
+        run: |
+          echo "Validating base Kubernetes manifests..."
+          find kubernetes/base -name "*.yaml" -type f | while read file; do
+            echo "Validating: $file"
+            kubeconform \
+              -strict \
+              -ignore-missing-schemas \
+              -summary \
+              -output json \
+              "$file" || true
+          done
+
+      - name: Build and validate local overlay
+        run: |
+          echo "Building local overlay..."
+          kustomize build kubernetes/overlays/local > /tmp/local-manifests.yaml
+          echo "Validating local overlay..."
+          kubeconform \
+            -strict \
+            -ignore-missing-schemas \
+            -summary \
+            /tmp/local-manifests.yaml || true
+
+      - name: Build and validate dev overlay
+        run: |
+          echo "Building dev overlay..."
+          kustomize build kubernetes/overlays/dev > /tmp/dev-manifests.yaml
+          echo "Validating dev overlay..."
+          kubeconform \
+            -strict \
+            -ignore-missing-schemas \
+            -summary \
+            /tmp/dev-manifests.yaml || true
+
+      - name: Build and validate staging overlay
+        run: |
+          echo "Building staging overlay..."
+          kustomize build kubernetes/overlays/staging > /tmp/staging-manifests.yaml
+          echo "Validating staging overlay..."
+          kubeconform \
+            -strict \
+            -ignore-missing-schemas \
+            -summary \
+            /tmp/staging-manifests.yaml || true
+
+      - name: Build and validate prod overlay
+        run: |
+          echo "Building prod overlay..."
+          kustomize build kubernetes/overlays/prod > /tmp/prod-manifests.yaml
+          echo "Validating prod overlay..."
+          kubeconform \
+            -strict \
+            -ignore-missing-schemas \
+            -summary \
+            /tmp/prod-manifests.yaml || true
+
+      - name: Helm lint app-chart
+        run: |
+          echo "Linting app-chart..."
+          helm lint kubernetes/helm-charts/app-chart \
+            --strict \
+            --with-subcharts
+
+      - name: Helm lint with values files
+        run: |
+          echo "Linting app-chart with local values..."
+          helm lint kubernetes/helm-charts/app-chart \
+            -f kubernetes/helm-charts/app-chart/values-local.yaml || true
+
+          echo "Linting app-chart with dev values..."
+          helm lint kubernetes/helm-charts/app-chart \
+            -f kubernetes/helm-charts/app-chart/values-dev.yaml || true
+
+          echo "Linting app-chart with staging values..."
+          helm lint kubernetes/helm-charts/app-chart \
+            -f kubernetes/helm-charts/app-chart/values-staging.yaml || true
+
+          echo "Linting app-chart with prod values..."
+          helm lint kubernetes/helm-charts/app-chart \
+            -f kubernetes/helm-charts/app-chart/values-prod.yaml || true
+
+      - name: Helm template validation
+        run: |
+          echo "Generating Helm templates..."
+          helm template test-release kubernetes/helm-charts/app-chart \
+            -f kubernetes/helm-charts/app-chart/values-dev.yaml \
+            > /tmp/helm-rendered.yaml
+
+          echo "Validating rendered Helm templates..."
+          kubeconform \
+            -strict \
+            -ignore-missing-schemas \
+            -summary \
+            /tmp/helm-rendered.yaml || true
+
+      - name: Upload validated manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-manifests
+          path: |
+            /tmp/local-manifests.yaml
+            /tmp/dev-manifests.yaml
+            /tmp/staging-manifests.yaml
+            /tmp/prod-manifests.yaml
+            /tmp/helm-rendered.yaml
+          retention-days: 7
+
+  # ============================================================================
+  # Job 5: Policy Check (OPA/Conftest)
+  # ============================================================================
+  policy-check:
+    name: Policy Check
+    runs-on: ubuntu-latest
+    needs: [kubernetes-validate, terraform-validate]
+    if: always()
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install conftest
+        run: |
+          LATEST_VERSION=$(curl -s https://api.github.com/repos/open-policy-agent/conftest/releases/latest | grep tag_name | cut -d '"' -f 4 | sed 's/v//')
+          curl -L -o conftest.tar.gz "https://github.com/open-policy-agent/conftest/releases/download/v${LATEST_VERSION}/conftest_${LATEST_VERSION}_Linux_x86_64.tar.gz"
+          tar -xzf conftest.tar.gz
+          sudo mv conftest /usr/local/bin/
+          conftest --version
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Setup policy directory
+        run: |
+          mkdir -p policies/kubernetes
+          mkdir -p policies/terraform
+
+          # Create sample Kubernetes policies if they don't exist
+          cat > policies/kubernetes/deny_privileged.rego << 'EOF'
+          package kubernetes.policies
+
+          deny[msg] {
+            input.kind == "Deployment"
+            container := input.spec.template.spec.containers[_]
+            container.securityContext.privileged == true
+            msg := sprintf("Privileged containers are not allowed: %s", [container.name])
+          }
+
+          deny[msg] {
+            input.kind == "Deployment"
+            container := input.spec.template.spec.containers[_]
+            not container.resources.limits
+            msg := sprintf("Container must have resource limits: %s", [container.name])
+          }
+
+          deny[msg] {
+            input.kind == "Deployment"
+            not input.spec.template.spec.securityContext.runAsNonRoot
+            msg := "Deployments must run as non-root"
+          }
+
+          warn[msg] {
+            input.kind == "Deployment"
+            container := input.spec.template.spec.containers[_]
+            not container.livenessProbe
+            msg := sprintf("Container should have liveness probe: %s", [container.name])
+          }
+
+          warn[msg] {
+            input.kind == "Deployment"
+            container := input.spec.template.spec.containers[_]
+            not container.readinessProbe
+            msg := sprintf("Container should have readiness probe: %s", [container.name])
+          }
+          EOF
+
+          # Create sample Terraform policies if they don't exist
+          cat > policies/terraform/deny_public_s3.rego << 'EOF'
+          package terraform.policies
+
+          deny[msg] {
+            resource := input.resource.aws_s3_bucket[name]
+            resource.acl == "public-read"
+            msg := sprintf("S3 bucket '%s' should not have public-read ACL", [name])
+          }
+
+          deny[msg] {
+            resource := input.resource.aws_s3_bucket[name]
+            resource.acl == "public-read-write"
+            msg := sprintf("S3 bucket '%s' should not have public-read-write ACL", [name])
+          }
+
+          deny[msg] {
+            resource := input.resource.aws_security_group_rule[name]
+            resource.type == "ingress"
+            resource.cidr_blocks[_] == "0.0.0.0/0"
+            resource.from_port == 22
+            msg := sprintf("Security group rule '%s' allows SSH from anywhere", [name])
+          }
+
+          warn[msg] {
+            resource := input.resource.aws_s3_bucket[name]
+            not resource.versioning
+            msg := sprintf("S3 bucket '%s' should have versioning enabled", [name])
+          }
+
+          warn[msg] {
+            resource := input.resource.aws_s3_bucket[name]
+            not resource.server_side_encryption_configuration
+            msg := sprintf("S3 bucket '%s' should have encryption enabled", [name])
+          }
+          EOF
+
+      - name: Run OPA policy tests
+        run: |
+          echo "Running OPA policy tests..."
+
+          # Test that policies are valid
+          conftest verify --policy policies/kubernetes || true
+          conftest verify --policy policies/terraform || true
+
+      - name: Test Kubernetes manifests against policies
+        run: |
+          echo "Testing Kubernetes manifests against policies..."
+
+          # Build and test each overlay
+          for env in local dev staging prod; do
+            echo "Testing $env overlay..."
+            kustomize build kubernetes/overlays/$env > /tmp/${env}-manifests.yaml 2>/dev/null || true
+            if [ -f /tmp/${env}-manifests.yaml ]; then
+              conftest test /tmp/${env}-manifests.yaml \
+                --policy policies/kubernetes \
+                --output table \
+                --no-fail || true
+            fi
+          done
+
+      - name: Test Terraform files against policies
+        run: |
+          echo "Testing Terraform files against policies..."
+
+          # Test each module
+          for module in vpc eks rds s3 iam; do
+            if [ -d "terraform/modules/$module" ]; then
+              echo "Testing $module module..."
+              conftest test terraform/modules/$module/*.tf \
+                --policy policies/terraform \
+                --output table \
+                --no-fail || true
+            fi
+          done
+
+      - name: Generate policy report
+        run: |
+          echo "# Policy Check Report" > policy-report.md
+          echo "" >> policy-report.md
+          echo "## Summary" >> policy-report.md
+          echo "- Date: $(date -u)" >> policy-report.md
+          echo "- Commit: ${{ github.sha }}" >> policy-report.md
+          echo "- Branch: ${{ github.ref_name }}" >> policy-report.md
+          echo "" >> policy-report.md
+
+          echo "## Kubernetes Policy Results" >> policy-report.md
+          for env in local dev staging prod; do
+            echo "### $env overlay" >> policy-report.md
+            if [ -f /tmp/${env}-manifests.yaml ]; then
+              conftest test /tmp/${env}-manifests.yaml \
+                --policy policies/kubernetes \
+                --output table \
+                --no-fail >> policy-report.md 2>&1 || true
+            else
+              echo "No manifests found" >> policy-report.md
+            fi
+            echo "" >> policy-report.md
+          done
+
+      - name: Upload policy report
+        uses: actions/upload-artifact@v4
+        with:
+          name: policy-report
+          path: policy-report.md
+          retention-days: 30
+
+  # ============================================================================
+  # Job 6: Notify (Always runs)
+  # ============================================================================
+  notify:
+    name: Send Notifications
+    runs-on: ubuntu-latest
+    needs: [lint-and-test, build-images, terraform-validate, kubernetes-validate, policy-check]
+    if: always()
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Determine workflow status
+        id: status
+        run: |
+          # Check all job results
+          LINT_RESULT="${{ needs.lint-and-test.result }}"
+          BUILD_RESULT="${{ needs.build-images.result }}"
+          TF_RESULT="${{ needs.terraform-validate.result }}"
+          K8S_RESULT="${{ needs.kubernetes-validate.result }}"
+          POLICY_RESULT="${{ needs.policy-check.result }}"
+
+          echo "lint_result=$LINT_RESULT" >> $GITHUB_OUTPUT
+          echo "build_result=$BUILD_RESULT" >> $GITHUB_OUTPUT
+          echo "tf_result=$TF_RESULT" >> $GITHUB_OUTPUT
+          echo "k8s_result=$K8S_RESULT" >> $GITHUB_OUTPUT
+          echo "policy_result=$POLICY_RESULT" >> $GITHUB_OUTPUT
+
+          # Determine overall status
+          if [[ "$LINT_RESULT" == "failure" || "$BUILD_RESULT" == "failure" || "$TF_RESULT" == "failure" || "$K8S_RESULT" == "failure" || "$POLICY_RESULT" == "failure" ]]; then
+            echo "overall_status=failure" >> $GITHUB_OUTPUT
+            echo "slack_color=danger" >> $GITHUB_OUTPUT
+            echo "status_emoji=:x:" >> $GITHUB_OUTPUT
+          elif [[ "$LINT_RESULT" == "cancelled" || "$BUILD_RESULT" == "cancelled" || "$TF_RESULT" == "cancelled" || "$K8S_RESULT" == "cancelled" || "$POLICY_RESULT" == "cancelled" ]]; then
+            echo "overall_status=cancelled" >> $GITHUB_OUTPUT
+            echo "slack_color=warning" >> $GITHUB_OUTPUT
+            echo "status_emoji=:warning:" >> $GITHUB_OUTPUT
+          else
+            echo "overall_status=success" >> $GITHUB_OUTPUT
+            echo "slack_color=good" >> $GITHUB_OUTPUT
+            echo "status_emoji=:white_check_mark:" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Send Slack notification on failure
+        if: steps.status.outputs.overall_status == 'failure'
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "channel": "${{ secrets.SLACK_CHANNEL_ID }}",
+              "attachments": [
+                {
+                  "color": "${{ steps.status.outputs.slack_color }}",
+                  "blocks": [
+                    {
+                      "type": "header",
+                      "text": {
+                        "type": "plain_text",
+                        "text": "${{ steps.status.outputs.status_emoji }} CI Pipeline Failed"
+                      }
+                    },
+                    {
+                      "type": "section",
+                      "fields": [
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Repository:*\n${{ github.repository }}"
+                        },
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Branch:*\n${{ github.ref_name }}"
+                        },
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Commit:*\n<${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}|${{ github.sha }}>"
+                        },
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Triggered by:*\n${{ github.actor }}"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "section",
+                      "text": {
+                        "type": "mrkdwn",
+                        "text": "*Job Results:*\n- Lint & Test: ${{ needs.lint-and-test.result }}\n- Build Images: ${{ needs.build-images.result }}\n- Terraform: ${{ needs.terraform-validate.result }}\n- Kubernetes: ${{ needs.kubernetes-validate.result }}\n- Policy Check: ${{ needs.policy-check.result }}"
+                      }
+                    },
+                    {
+                      "type": "actions",
+                      "elements": [
+                        {
+                          "type": "button",
+                          "text": {
+                            "type": "plain_text",
+                            "text": "View Workflow Run"
+                          },
+                          "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+      - name: Send Slack notification on success to main
+        if: steps.status.outputs.overall_status == 'success' && github.ref == 'refs/heads/main'
+        uses: slackapi/slack-github-action@v1.25.0
+        with:
+          payload: |
+            {
+              "channel": "${{ secrets.SLACK_CHANNEL_ID }}",
+              "attachments": [
+                {
+                  "color": "${{ steps.status.outputs.slack_color }}",
+                  "blocks": [
+                    {
+                      "type": "header",
+                      "text": {
+                        "type": "plain_text",
+                        "text": "${{ steps.status.outputs.status_emoji }} CI Pipeline Succeeded on main"
+                      }
+                    },
+                    {
+                      "type": "section",
+                      "fields": [
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Repository:*\n${{ github.repository }}"
+                        },
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Branch:*\nmain"
+                        },
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Commit:*\n<${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}|${{ github.sha }}>"
+                        },
+                        {
+                          "type": "mrkdwn",
+                          "text": "*Author:*\n${{ github.actor }}"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "section",
+                      "text": {
+                        "type": "mrkdwn",
+                        "text": "*Summary:*\nAll checks passed. Images have been built and pushed to ECR."
+                      }
+                    },
+                    {
+                      "type": "actions",
+                      "elements": [
+                        {
+                          "type": "button",
+                          "text": {
+                            "type": "plain_text",
+                            "text": "View Workflow Run"
+                          },
+                          "url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+
+      - name: Create GitHub deployment status
+        if: github.ref == 'refs/heads/main' && steps.status.outputs.overall_status == 'success'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const deployment = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: context.sha,
+              environment: 'production',
+              auto_merge: false,
+              required_contexts: [],
+              description: 'CI Pipeline completed successfully'
+            });
+
+            if (deployment.data.id) {
+              await github.rest.repos.createDeploymentStatus({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                deployment_id: deployment.data.id,
+                state: 'success',
+                description: 'All CI checks passed'
+              });
+            }
+        continue-on-error: true
+
+      - name: Generate CI summary
+        run: |
+          echo "## CI Pipeline Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Lint & Test | ${{ needs.lint-and-test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Images | ${{ needs.build-images.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Terraform Validate | ${{ needs.terraform-validate.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Kubernetes Validate | ${{ needs.kubernetes-validate.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Policy Check | ${{ needs.policy-check.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Overall Status:** ${{ steps.status.outputs.overall_status }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Run Details:**" >> $GITHUB_STEP_SUMMARY
+          echo "- Workflow: ${{ github.workflow }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Run ID: ${{ github.run_id }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Run Number: ${{ github.run_number }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Branch: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Commit: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Actor: ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
