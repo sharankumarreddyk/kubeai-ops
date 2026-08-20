@@ -10,7 +10,12 @@
 
 **A production-ready, AI-powered Kubernetes incident response platform that works with any tech stack.**
 
-KubeAI-Ops automatically detects issues in your Kubernetes cluster, analyzes root causes using Claude AI, and takes remediation actions - all while you sleep.
+KubeAI-Ops automatically detects issues in your Kubernetes cluster, analyzes root causes using multi-LLM consensus, and takes remediation actions - all while you sleep.
+
+<p align="center">
+  <img src="assets/dashboard-concept.gif" alt="KubeAI-Ops incident dashboard concept — detect, analyze, auto-remediate" width="720">
+</p>
+<p align="center"><sub><b>UI concept</b> — the incident lifecycle: detect → multi-LLM root-cause → auto-remediate. Design mockup of the SvelteKit dashboard, not a live capture.</sub></p>
 
 ---
 
